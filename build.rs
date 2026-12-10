@@ -1,5 +1,5 @@
-// Embeds the app icon (assets/traypulse-toolkit.ico) and version info into each exe, so
-// Explorer, Start and Task Manager show its name, its publisher and its icon.
+// Embeds the app icon (assets/traypulse-toolkit.ico) and version info into the exe, so
+// Explorer, Start and Task Manager show "TrayPulse Toolkit", its publisher and its icon.
 // Needs a resource compiler: RC.EXE (MSVC, found in the Windows SDK) or windres
 // (GNU). Without one the build still succeeds, with no icon and a warning.
 
@@ -14,12 +14,6 @@ fn main() {
     return;
   }
 
-  embed("traypulse-toolkit", "TrayPulse Toolkit");
-  embed("turn-off-monitor", "Turn off monitor");
-}
-
-/// Writes and links one exe's resources: icon and version info.
-fn embed(bin: &str, description: &str) {
   let version = env::var("CARGO_PKG_VERSION").unwrap();
   let numbers = ["MAJOR", "MINOR", "PATCH"]
     .map(|part| env::var(format!("CARGO_PKG_VERSION_{part}")).unwrap())
@@ -41,11 +35,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "Rahim Alizada"
-      VALUE "FileDescription", "{description}"
+      VALUE "FileDescription", "TrayPulse Toolkit"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "{bin}"
+      VALUE "InternalName", "traypulse-toolkit"
       VALUE "LegalCopyright", "MIT License"
-      VALUE "OriginalFilename", "{bin}.exe"
+      VALUE "OriginalFilename", "traypulse-toolkit.exe"
       VALUE "ProductName", "TrayPulse Toolkit"
       VALUE "ProductVersion", "{version}"
     END
@@ -57,12 +51,12 @@ BEGIN
 END
 "#
   );
-  let rc_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(format!("{bin}.rc"));
+  let rc_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("traypulse-toolkit.rc");
   fs::write(&rc_path, rc).unwrap();
 
-  let result = embed_resource::compile_for(&rc_path, [bin], embed_resource::NONE);
+  let result = embed_resource::compile(&rc_path, embed_resource::NONE);
   if let embed_resource::CompilationResult::NotAttempted(_) = result {
-    println!("cargo:warning=no app icon or version info embedded in {bin} ({result})");
+    println!("cargo:warning=no app icon or version info embedded ({result})");
   }
   result.manifest_optional().unwrap();
 }
