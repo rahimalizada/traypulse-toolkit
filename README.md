@@ -101,16 +101,60 @@ How it stays small:
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit: x64, or ARM64 with the ARM64 build.
-- To build: Rust (stable) with either toolchain:
-  - **GNU** (`x86_64-pc-windows-gnu`): small install, nothing else needed.
-  - **MSVC** (`x86_64-pc-windows-msvc`): needs Visual Studio Build Tools with
-    the C++ workload.
-- To build for ARM64: MSVC with the ARM64 build tools, and the Rust target
-  `aarch64-pc-windows-msvc`. The output is
-  `target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe`.
+Windows 10 or 11, 64-bit: x64, or ARM64 with the ARM64 build.
 
-## Build and run
+## Build
+
+Run every command below in PowerShell, in the repository folder. Quit a
+running TrayPulse Toolkit first (right-click → Quit): a second copy exits at
+once, and a running exe cannot be overwritten.
+
+### What to install
+
+| What | Needed for | Install with |
+| --- | --- | --- |
+| Git | getting the code | `winget install Git.Git` |
+| Rust (rustup) | every build | `winget install Rustlang.Rustup` |
+| A C toolchain | the app icon and version info in the exe; with MSVC also the linker | GNU or MSVC, below |
+| Inno Setup 6 | the setup exe (optional) | `winget install JRSoftware.InnoSetup` |
+
+Open a new terminal after installing, so the new commands are on `PATH`.
+
+You do not install a Rust version yourself: [rust-toolchain.toml](rust-toolchain.toml)
+pins it, and the first `cargo` command in this folder downloads that version
+with `rustfmt` and `clippy`. The repository uses SHA-256 object IDs, so use a
+current Git.
+
+### Pick a toolchain
+
+**GNU: smaller download, x64 only.** Rust brings its own linker. The icon needs
+`windres`, which comes with WinLibs (about 260 MB download):
+
+```powershell
+rustup set default-host x86_64-pc-windows-gnu
+```
+
+```powershell
+winget install BrechtSanders.WinLibs.POSIX.UCRT
+```
+
+**MSVC: what releases use, needed for ARM64.** Visual Studio Build Tools with
+the C++ workload brings the linker, the resource compiler `RC.EXE` and the
+Windows SDK (several GB). The ARM64 component is needed only for the ARM64
+build:
+
+```powershell
+winget install Microsoft.VisualStudio.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --includeRecommended"
+```
+
+```powershell
+rustup set default-host x86_64-pc-windows-msvc
+```
+
+Without `windres` or `RC.EXE` the build still succeeds, but prints
+`no app icon or version info embedded` and the exe has no icon.
+
+### Build and run
 
 ```powershell
 cargo build --release
@@ -124,22 +168,44 @@ The program is the single file `target\release\traypulse-toolkit.exe`. Copy it
 anywhere you like before first use (see [Tray order](#tray-order) for why
 before first use).
 
-To contribute, turn on the pre-commit hook once. It runs the same formatting
-and lint checks as CI before each commit:
+ARM64, with MSVC only:
+
+```powershell
+rustup target add aarch64-pc-windows-msvc
+```
+
+```powershell
+cargo build --release --target aarch64-pc-windows-msvc
+```
+
+It writes `target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe`.
+
+### Setup exe
+
+Needs Inno Setup 6 and the release build above. The version comes from
+`Cargo.toml`:
+
+```powershell
+$version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+$iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
+& $iscc /DAppVersion=$version installer\traypulse-toolkit.iss
+```
+
+It writes `target\installer\traypulse-toolkit-setup-vX.Y.Z-x64.exe`. Add
+`/DArch=arm64` after the ARM64 build for
+`traypulse-toolkit-setup-vX.Y.Z-arm64.exe`.
+
+### Before you commit
+
+Turn on the pre-commit hook once. It runs the same formatting and lint checks
+as CI before each commit:
 
 ```powershell
 git config core.hooksPath .githooks
 ```
 
-To build the installer too, install [Inno Setup 6](https://jrsoftware.org/isinfo.php)
-and run:
-
-```powershell
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.5.0 installer\traypulse-toolkit.iss
-```
-
-It writes `target\installer\traypulse-toolkit-setup-v0.5.0-x64.exe`. Add `/DArch=arm64`
-for the ARM64 setup, `traypulse-toolkit-setup-v0.5.0-arm64.exe`.
+Releases are not built by hand: merging the release pull request builds and
+publishes them on GitHub ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Start with Windows
 
