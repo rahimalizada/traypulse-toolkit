@@ -6,8 +6,8 @@ first. The code rules are in [AGENTS.md](AGENTS.md).
 
 ## Set up
 
-You need Rust (stable) with the `rustfmt` and `clippy` components, on either
-Windows toolchain (MSVC or GNU).
+Install what [README.md → Build](README.md#build) lists: Git, Rust and the GNU
+or MSVC toolchain. The pinned Rust version brings `rustfmt` and `clippy`.
 
 ```powershell
 cargo build --release
