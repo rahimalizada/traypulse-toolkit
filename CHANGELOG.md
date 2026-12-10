@@ -5,6 +5,13 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.9.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.8.0...v0.9.0) (2026-12-10)
+
+
+### Features
+
+* **app:** add Turn off monitor, a countdown overlay started from the tray menu ([#6](https://github.com/rahimalizada/traypulse-toolkit/issues/6)) ([6f33324](https://github.com/rahimalizada/traypulse-toolkit/commit/6f33324d180f004054785d3306012edf4f71ea50a43272ec332660844bd3b42e))
+
 ## [0.8.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.7.0...v0.8.0) (2026-12-10)
 
 
