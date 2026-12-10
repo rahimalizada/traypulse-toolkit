@@ -1,6 +1,6 @@
 [package]
 name = "traypulse-toolkit"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 description = "CPU and memory usage icons in the Windows taskbar tray"
 license = "MIT"
