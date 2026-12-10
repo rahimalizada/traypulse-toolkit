@@ -94,15 +94,18 @@ jobs:
           $setup = "traypulse-toolkit-setup-$env:TAG-x64.exe"
           $setupArm = "traypulse-toolkit-setup-$env:TAG-arm64.exe"
           $msix = "traypulse-toolkit-$env:TAG.msixbundle"
-          Copy-Item target\release\traypulse-toolkit.exe .
-          Copy-Item target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe traypulse-toolkit-arm64.exe
+          $arm = 'target\aarch64-pc-windows-msvc\release'
+          Copy-Item target\release\traypulse-toolkit.exe, target\release\turn-off-monitor.exe .
+          Copy-Item $arm\traypulse-toolkit.exe traypulse-toolkit-arm64.exe
+          Copy-Item $arm\turn-off-monitor.exe turn-off-monitor-arm64.exe
           Copy-Item "target\installer\$setup", "target\installer\$setupArm", "target\msix\$msix" .
-          Compress-Archive -Path traypulse-toolkit.exe, README.md, CHANGELOG.md -DestinationPath $zip
-          # The zip keeps the plain exe name, so a portable copy looks the same on both.
+          Compress-Archive -Path traypulse-toolkit.exe, turn-off-monitor.exe, README.md, CHANGELOG.md -DestinationPath $zip
+          # The zip keeps the plain exe names, so a portable copy looks the same on both.
           New-Item -ItemType Directory arm64 | Out-Null
-          Copy-Item target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe, README.md, CHANGELOG.md arm64
+          Copy-Item $arm\traypulse-toolkit.exe, $arm\turn-off-monitor.exe, README.md, CHANGELOG.md arm64
           Compress-Archive -Path arm64\* -DestinationPath $zipArm
-          $files = $setup, $setupArm, 'traypulse-toolkit.exe', 'traypulse-toolkit-arm64.exe', $zip, $zipArm, $msix
+          $files = $setup, $setupArm, 'traypulse-toolkit.exe', 'traypulse-toolkit-arm64.exe',
+            'turn-off-monitor.exe', 'turn-off-monitor-arm64.exe', $zip, $zipArm, $msix
           Get-FileHash $files -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content SHA256SUMS.txt

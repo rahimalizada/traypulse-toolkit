@@ -1,6 +1,7 @@
 // TrayPulse Toolkit: two tray icons, memory and CPU, each a bar filled to the current
 // usage and coloured by its level. Hovering an icon shows the percentage.
-// Right-click → choose which core types the CPU icon counts, or Quit.
+// Right-click → choose which core types the CPU icon counts, turn off the
+// monitor (a separate exe), or Quit.
 // Plain Win32 calls only, so the binary stays small and idle cost stays near zero.
 #![windows_subsystem = "windows"]
 // The preview build replaces main, which leaves the tray loop unused.
@@ -45,6 +46,7 @@ const TIMER_ID: usize = 1;
 const REFRESH_MS: u32 = 250;
 const QUIT_CMD: usize = 1;
 const CORES_CMD: usize = 2; // plus the index in CORE_LABELS
+const TURN_OFF_CMD: usize = 100;
 const CORE_LABELS: [&str; 3] = [
   "Performance cores",
   "Efficiency cores",
@@ -454,6 +456,9 @@ fn show_menu(hwnd: HWND) {
       }
       AppendMenuW(menu, MF_SEPARATOR, 0, null());
     }
+    let turn_off = wide("Turn off monitor");
+    AppendMenuW(menu, MF_STRING, TURN_OFF_CMD, turn_off.as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     let label = wide("Quit TrayPulse Toolkit");
     AppendMenuW(menu, MF_STRING, QUIT_CMD, label.as_ptr());
     let mut point: POINT = zeroed();
@@ -473,9 +478,25 @@ fn show_menu(hwnd: HWND) {
       QUIT_CMD => {
         DestroyWindow(hwnd);
       }
+      TURN_OFF_CMD => start_turn_off_monitor(hwnd),
       command if command >= CORES_CMD => toggle_cores(command - CORES_CMD),
       _ => {}
     }
+  }
+}
+
+/// Starts turn-off-monitor.exe from this exe's folder: its window lives in its
+/// own process, so the tray app stays small.
+fn start_turn_off_monitor(hwnd: HWND) {
+  let Some(exe) = std::env::current_exe()
+    .ok()
+    .map(|exe| exe.with_file_name("turn-off-monitor.exe"))
+  else {
+    return;
+  };
+  let exe = wide(&exe.to_string_lossy());
+  unsafe {
+    ShellExecuteW(hwnd, null(), exe.as_ptr(), null(), null(), SW_SHOWNORMAL);
   }
 }
 
