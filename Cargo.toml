@@ -5,8 +5,6 @@ edition = "2021"
 description = "CPU and memory usage icons in the Windows taskbar tray"
 license = "MIT"
 repository = "https://github.com/rahimalizada/traypulse-toolkit"
-# The tray app; src/bin/turn-off-monitor.rs builds a second, separate exe.
-default-run = "traypulse-toolkit"
 
 # windows-sys 0.59 ships its import libraries, so the GNU toolchain needs no dlltool.
 [dependencies.windows-sys]

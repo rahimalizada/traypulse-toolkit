@@ -28,12 +28,13 @@ or press a key to turn them back on.
 - **Enter**: turn them off now.
 - **Esc**: cancel.
 
-It is a separate program, `turn-off-monitor.exe`, next to `traypulse-toolkit.exe`.
-It runs only while it counts down, so the tray app stays as small as before. Run
-it on its own, or from a shortcut, with another count in seconds:
+The menu starts `traypulse-toolkit.exe` a second time, as its own process, and
+that copy shows the countdown and exits. The system components a window needs
+load into that short-lived copy only, so the tray app stays at 1.4 MB. Run it
+yourself, or from a shortcut, with another count in seconds:
 
 ```powershell
-.\turn-off-monitor.exe 5
+.\traypulse-toolkit.exe --turn-off-monitor 5
 ```
 
 ## Install
@@ -63,10 +64,8 @@ window at all:
 .\traypulse-toolkit-setup-vX.Y.Z-x64.exe /VERYSILENT
 ```
 
-Prefer a portable copy? Each release also has a zip with both programs, plus
-an ARM64 zip, and the bare exes: `traypulse-toolkit.exe` and
-`turn-off-monitor.exe`, with `-arm64` versions. Keep both exes in one folder,
-or the Turn off monitor menu item does nothing. `SHA256SUMS.txt` lists the hashes to check a download:
+Prefer a portable copy? Each release also has the bare `traypulse-toolkit.exe` and a
+zip, plus `traypulse-toolkit-arm64.exe` and an ARM64 zip. `SHA256SUMS.txt` lists the hashes to check a download:
 
 ```powershell
 Get-FileHash .\traypulse-toolkit-setup-vX.Y.Z-x64.exe -Algorithm SHA256
@@ -183,8 +182,7 @@ cargo build --release
 .\target\release\traypulse-toolkit.exe
 ```
 
-It writes two programs to `target\release`: `traypulse-toolkit.exe`, the tray
-app, and `turn-off-monitor.exe`, which its menu starts. Copy both to one folder
+The program is the single file `target\release\traypulse-toolkit.exe`. Copy it
 anywhere you like before first use (see [Tray order](#tray-order) for why
 before first use).
 
@@ -198,7 +196,7 @@ rustup target add aarch64-pc-windows-msvc
 cargo build --release --target aarch64-pc-windows-msvc
 ```
 
-It writes both exes to `target\aarch64-pc-windows-msvc\release`.
+It writes `target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe`.
 
 ### Setup exe
 
