@@ -1,12 +1,13 @@
 // TrayPulse Toolkit: two tray icons, memory and CPU, each a bar filled to the current
 // usage and coloured by its level. Hovering an icon shows the percentage.
 // Right-click → choose which core types the CPU icon counts, turn off the
-// monitor (a separate exe), or Quit.
+// monitor (in a second, short-lived process), or Quit.
 // Plain Win32 calls only, so the binary stays small and idle cost stays near zero.
 #![windows_subsystem = "windows"]
 // The preview build replaces main, which leaves the tray loop unused.
 #![cfg_attr(feature = "preview", allow(dead_code, unused_imports))]
 
+mod overlay;
 #[cfg(feature = "preview")]
 mod preview;
 
@@ -19,7 +20,7 @@ use windows_sys::Wdk::System::SystemInformation::{
   NtQuerySystemInformation, SystemProcessorPerformanceInformation,
 };
 use windows_sys::Win32::Foundation::{
-  GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HWND, LPARAM, LRESULT, POINT, WPARAM,
+  CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
@@ -28,7 +29,9 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::SystemInformation::{
   GetSystemCpuSetInformation, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_CPU_SET_INFORMATION,
 };
-use windows_sys::Win32::System::Threading::{CreateMutexW, GetSystemTimes};
+use windows_sys::Win32::System::Threading::{
+  CreateMutexW, CreateProcessW, GetSystemTimes, PROCESS_INFORMATION, STARTUPINFOW,
+};
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
 use windows_sys::Win32::UI::Shell::{
   ShellExecuteW, Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
@@ -47,6 +50,7 @@ const REFRESH_MS: u32 = 250;
 const QUIT_CMD: usize = 1;
 const CORES_CMD: usize = 2; // plus the index in CORE_LABELS
 const TURN_OFF_CMD: usize = 100;
+const TURN_OFF_FLAG: &str = "--turn-off-monitor";
 const CORE_LABELS: [&str; 3] = [
   "Performance cores",
   "Efficiency cores",
@@ -478,25 +482,43 @@ fn show_menu(hwnd: HWND) {
       QUIT_CMD => {
         DestroyWindow(hwnd);
       }
-      TURN_OFF_CMD => start_turn_off_monitor(hwnd),
+      TURN_OFF_CMD => start_turn_off_monitor(""),
       command if command >= CORES_CMD => toggle_cores(command - CORES_CMD),
       _ => {}
     }
   }
 }
 
-/// Starts turn-off-monitor.exe from this exe's folder: its window lives in its
-/// own process, so the tray app stays small.
-fn start_turn_off_monitor(hwnd: HWND) {
-  let Some(exe) = std::env::current_exe()
-    .ok()
-    .map(|exe| exe.with_file_name("turn-off-monitor.exe"))
-  else {
+/// Starts this exe again with TURN_OFF_FLAG: the overlay lives in its own
+/// process, so the tray app stays small. CreateProcessW, not ShellExecuteW:
+/// the shell would load its COM components into the tray app for good.
+fn start_turn_off_monitor(seconds: &str) {
+  let Ok(exe) = std::env::current_exe() else {
     return;
   };
-  let exe = wide(&exe.to_string_lossy());
+  let mut command = wide(&format!("\"{}\" {TURN_OFF_FLAG} {seconds}", exe.display()));
   unsafe {
-    ShellExecuteW(hwnd, null(), exe.as_ptr(), null(), null(), SW_SHOWNORMAL);
+    let startup = STARTUPINFOW {
+      cb: size_of::<STARTUPINFOW>() as u32,
+      ..zeroed()
+    };
+    let mut process: PROCESS_INFORMATION = zeroed();
+    let started = CreateProcessW(
+      null(),
+      command.as_mut_ptr(),
+      null(),
+      null(),
+      0,
+      0,
+      null(),
+      null(),
+      &startup,
+      &mut process,
+    );
+    if started != 0 {
+      CloseHandle(process.hThread);
+      CloseHandle(process.hProcess);
+    }
   }
 }
 
@@ -556,6 +578,18 @@ fn main() {
 
 #[cfg(not(feature = "preview"))]
 fn main() {
+  // traypulse-toolkit.exe --turn-off-monitor [seconds]: the countdown overlay
+  // only, without the one-copy check.
+  let mut args = std::env::args().skip(1);
+  if args.next().as_deref() == Some(TURN_OFF_FLAG) {
+    let seconds = args
+      .next()
+      .and_then(|arg| arg.parse().ok())
+      .filter(|&seconds| seconds > 0)
+      .unwrap_or(overlay::DEFAULT_SECONDS);
+    overlay::run(seconds);
+    return;
+  }
   unsafe {
     // One instance per user session: a second start finds the mutex and exits.
     // The handle is never closed; Windows releases it when the process ends.

@@ -55,7 +55,6 @@ WizardStyle=modern
 
 [Files]
 Source: "{#ExeDir}\traypulse-toolkit.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ExeDir}\turn-off-monitor.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userstartup}\TrayPulse Toolkit"; Filename: "{app}\traypulse-toolkit.exe"

@@ -1,9 +1,9 @@
 // Turn off monitor: a dim overlay over every display counts down, then turns
 // them all off. Enter skips the wait, Esc cancels. Moving the mouse or pressing
 // a key turns the displays back on.
-// Usage: turn-off-monitor.exe [seconds], 10 by default.
-// A separate exe, so the tray app keeps none of this window code in memory.
-#![windows_subsystem = "windows"]
+// It runs in its own process (traypulse-toolkit.exe --turn-off-monitor): the
+// system components its window loads stay until the process ends, so the tray
+// app's process never loads them.
 
 use std::cell::Cell;
 use std::mem::{size_of, zeroed};
@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const DEFAULT_SECONDS: u32 = 10;
+pub const DEFAULT_SECONDS: u32 = 10;
 const TICK_TIMER: usize = 1;
 const OFF_TIMER: usize = 2;
 // Lets the key that chose "turn off now" finish first: input that arrives
@@ -59,12 +59,8 @@ fn scale(value: i32, dpi: u32) -> i32 {
   value * dpi as i32 / 96
 }
 
-fn main() {
-  let seconds = std::env::args()
-    .nth(1)
-    .and_then(|arg| arg.parse().ok())
-    .filter(|&seconds| seconds > 0)
-    .unwrap_or(DEFAULT_SECONDS);
+/// Shows the overlay and runs it until it closes.
+pub fn run(seconds: u32) {
   SECONDS_LEFT.set(seconds);
 
   unsafe {
