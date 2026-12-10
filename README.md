@@ -15,9 +15,26 @@ under 1.5 MB of memory.
 - **Tooltip**: `Memory 61%` or `CPU 23%`.
 - **Left-click**: opens Task Manager, or brings it to the front if it is
   already open, hidden or minimized.
-- **Right-click**: Quit TrayPulse Toolkit. On CPUs with more than one core type
-  (performance, efficiency, low-power efficiency), also choose which types the
-  CPU icon counts.
+- **Right-click**: Turn off monitor (below) and Quit TrayPulse Toolkit. On CPUs
+  with more than one core type (performance, efficiency, low-power efficiency),
+  also choose which types the CPU icon counts.
+
+## Turn off monitor
+
+Right-click a tray icon → **Turn off monitor**. A dark overlay dims every
+display and counts down 10 seconds, then all displays turn off. Move the mouse
+or press a key to turn them back on.
+
+- **Enter**: turn them off now.
+- **Esc**: cancel.
+
+It is a separate program, `turn-off-monitor.exe`, next to `traypulse-toolkit.exe`.
+It runs only while it counts down, so the tray app stays as small as before. Run
+it on its own, or from a shortcut, with another count in seconds:
+
+```powershell
+.\turn-off-monitor.exe 5
+```
 
 ## Install
 
@@ -46,8 +63,10 @@ window at all:
 .\traypulse-toolkit-setup-vX.Y.Z-x64.exe /VERYSILENT
 ```
 
-Prefer a portable copy? Each release also has the bare `traypulse-toolkit.exe` and a
-zip, plus `traypulse-toolkit-arm64.exe` and an ARM64 zip. `SHA256SUMS.txt` lists the hashes to check a download:
+Prefer a portable copy? Each release also has a zip with both programs, plus
+an ARM64 zip, and the bare exes: `traypulse-toolkit.exe` and
+`turn-off-monitor.exe`, with `-arm64` versions. Keep both exes in one folder,
+or the Turn off monitor menu item does nothing. `SHA256SUMS.txt` lists the hashes to check a download:
 
 ```powershell
 Get-FileHash .\traypulse-toolkit-setup-vX.Y.Z-x64.exe -Algorithm SHA256
@@ -164,7 +183,8 @@ cargo build --release
 .\target\release\traypulse-toolkit.exe
 ```
 
-The program is the single file `target\release\traypulse-toolkit.exe`. Copy it
+It writes two programs to `target\release`: `traypulse-toolkit.exe`, the tray
+app, and `turn-off-monitor.exe`, which its menu starts. Copy both to one folder
 anywhere you like before first use (see [Tray order](#tray-order) for why
 before first use).
 
@@ -178,7 +198,7 @@ rustup target add aarch64-pc-windows-msvc
 cargo build --release --target aarch64-pc-windows-msvc
 ```
 
-It writes `target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe`.
+It writes both exes to `target\aarch64-pc-windows-msvc\release`.
 
 ### Setup exe
 
