@@ -1,0 +1,132 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  # Keeps one release pull request open with the next version and its changelog,
+  # worked out from the Conventional Commits. Merging it creates a draft release.
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      # A pull request opened with the default token starts no workflows, so its
+      # required checks would never run: the release GitHub App opens it instead.
+      - name: Get the release app token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Release pull request or release
+        id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ steps.app.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # Builds the release files, attaches them to the draft release, publishes it,
+  # then sends the MSIX bundle to the Microsoft Store.
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    runs-on: windows-latest
+    # Holds the Store secrets; only `main` may use it.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release-please.outputs.tag }}
+      VERSION: ${{ needs.release-please.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      # Set as `release` environment secrets to publish each release to the Microsoft Store.
+      # Without them the Store steps are skipped.
+      STORE_TENANT_ID: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+      STORE_SELLER_ID: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+      STORE_CLIENT_ID: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+      STORE_CLIENT_SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+    steps:
+      # actions/checkout cannot fetch from a SHA-256 repository yet. A draft
+      # release has no tag yet, so this checks out the merged commit itself.
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:TOKEN"))
+          git init --quiet --object-format=sha256 .
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --quiet --depth 1 "https://github.com/$env:GITHUB_REPOSITORY.git" "$env:GITHUB_SHA"
+          git checkout --quiet FETCH_HEAD
+
+      - name: Add ARM64 target
+        run: rustup target add aarch64-pc-windows-msvc
+
+      - name: Build
+        run: |
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo build --release --target aarch64-pc-windows-msvc
+
+      - name: Build installers
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          foreach ($arch in 'x64', 'arm64') {
+            & $iscc /Qp "/DAppVersion=$env:VERSION" "/DArch=$arch" installer\traypulse-toolkit.iss
+            if ($LASTEXITCODE -ne 0) { throw "ISCC ($arch) failed with exit code $LASTEXITCODE" }
+          }
+
+      - name: Build MSIX bundle
+        run: .\installer\pack-msix.ps1 -Version $env:VERSION
+
+      # Setups and zips end in their architecture; the x64 exe keeps its plain name.
+      - name: Package
+        run: |
+          $zip = "traypulse-toolkit-$env:TAG-x64.zip"
+          $zipArm = "traypulse-toolkit-$env:TAG-arm64.zip"
+          $setup = "traypulse-toolkit-setup-$env:TAG-x64.exe"
+          $setupArm = "traypulse-toolkit-setup-$env:TAG-arm64.exe"
+          $msix = "traypulse-toolkit-$env:TAG.msixbundle"
+          Copy-Item target\release\traypulse-toolkit.exe .
+          Copy-Item target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe traypulse-toolkit-arm64.exe
+          Copy-Item "target\installer\$setup", "target\installer\$setupArm", "target\msix\$msix" .
+          Compress-Archive -Path traypulse-toolkit.exe, README.md, CHANGELOG.md -DestinationPath $zip
+          # The zip keeps the plain exe name, so a portable copy looks the same on both.
+          New-Item -ItemType Directory arm64 | Out-Null
+          Copy-Item target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe, README.md, CHANGELOG.md arm64
+          Compress-Archive -Path arm64\* -DestinationPath $zipArm
+          $files = $setup, $setupArm, 'traypulse-toolkit.exe', 'traypulse-toolkit-arm64.exe', $zip, $zipArm, $msix
+          Get-FileHash $files -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content SHA256SUMS.txt
+          ($files + 'SHA256SUMS.txt') -join "`n" | Set-Content release-files.txt
+          "MSIX=$msix" >> $env:GITHUB_ENV
+
+      # Published releases are immutable, so the files go on while it is a draft.
+      - name: Attach files and publish the release
+        run: |
+          gh release upload $env:TAG (Get-Content release-files.txt) --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+          gh release edit $env:TAG --draft=false --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }
+
+      - name: Set up Microsoft Store CLI
+        if: env.STORE_CLIENT_SECRET != ''
+        uses: microsoft/setup-msstore-cli@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+
+      # Uploads the MSIX bundle as a new Store submission and sends it for certification.
+      # 9NRCH48T6T99 is the Store ID of TrayPulse Toolkit.
+      - name: Publish to Microsoft Store
+        if: env.STORE_CLIENT_SECRET != ''
+        run: |
+          msstore reconfigure --tenantId $env:STORE_TENANT_ID --sellerId $env:STORE_SELLER_ID --clientId $env:STORE_CLIENT_ID --clientSecret $env:STORE_CLIENT_SECRET
+          if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed with exit code $LASTEXITCODE" }
+          msstore publish $env:MSIX -id 9NRCH48T6T99
+          if ($LASTEXITCODE -ne 0) { throw "msstore publish failed with exit code $LASTEXITCODE" }

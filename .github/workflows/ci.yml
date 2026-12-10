@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      # actions/checkout cannot fetch from a SHA-256 repository yet.
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:TOKEN"))
+          git init --quiet --object-format=sha256 .
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --quiet --depth 1 "https://github.com/$env:GITHUB_REPOSITORY.git" "$env:GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Add ARM64 target
+        run: rustup target add aarch64-pc-windows-msvc
+
+      - name: Lint
+        run: |
+          cargo clippy --release -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo clippy --release --target aarch64-pc-windows-msvc -- -D warnings
+
+      - name: Build
+        run: |
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo build --release --target aarch64-pc-windows-msvc
+
+      - name: Build installers
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          foreach ($arch in 'x64', 'arm64') {
+            & $iscc /Qp "/DArch=$arch" installer\traypulse-toolkit.iss
+            if ($LASTEXITCODE -ne 0) { throw "ISCC ($arch) failed with exit code $LASTEXITCODE" }
+          }
+
+      - name: Build MSIX
+        run: .\installer\pack-msix.ps1 -Version 0.0.0

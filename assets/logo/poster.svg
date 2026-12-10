@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 2160">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F7F8FA"/>
+      <stop offset="1" stop-color="#E1E7EE"/>
+    </linearGradient>
+  </defs>
+  <rect width="1440" height="2160" fill="url(#bg)"/>
+  <g transform="translate(310 420) scale(6.40625)">
+    <rect width="128" height="128" rx="28" fill="#2A2A2A"/>
+    <polyline points="14,68 38,68 50,40 64,94 76,32 88,68 114,68" fill="none" stroke="#26A69A" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="720" y="1620" text-anchor="middle" font-family="Segoe UI" font-weight="700" font-size="200" fill="#1F2328">TrayPulse</text>
+  <text x="720" y="1830" text-anchor="middle" font-family="Segoe UI" font-size="150" fill="#59636E">Toolkit</text>
+</svg>

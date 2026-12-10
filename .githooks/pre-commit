@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs the same checks as CI before each commit; a failure stops the commit.
+# Turn on once per clone:  git config core.hooksPath .githooks
+# Skip once:               git commit --no-verify
+set -e
+
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "pre-commit: cargo not found on PATH" >&2
+  exit 1
+fi
+
+echo "pre-commit: cargo fmt --check"
+if ! cargo fmt --check; then
+  echo "pre-commit: run 'cargo fmt', then commit again" >&2
+  exit 1
+fi
+
+echo "pre-commit: cargo clippy"
+cargo clippy --release --quiet -- -D warnings
