@@ -173,7 +173,8 @@ or change `MEM_GUID` and `CPU_GUID` in [src/main.rs](src/main.rs) and rebuild.
 TrayPulse Toolkit collects no data. It reads your PC's total CPU and memory usage to
 draw its icons, keeps nothing, writes no files and never connects to the
 internet. This applies to every version: the installer, the portable exe and
-TrayPulse Toolkit from the Microsoft Store.
+TrayPulse Toolkit from the Microsoft Store. The full policy is in
+[PRIVACY.md](PRIVACY.md).
 
 ## Contributing
 
