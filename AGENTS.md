@@ -53,6 +53,15 @@ cargo fmt --check
 cargo clippy --release -- -D warnings
 ```
 
+```powershell
+cargo test
+```
+
+- Unit tests sit at the end of the file they test, in a `#[cfg(test)] mod tests`
+  block, and cover the logic that needs no Windows state: icon colour levels,
+  fill share, counted cores, DPI scaling. Code that calls Windows (tray, power
+  plan, shortcut) is checked by hand.
+
 The pre-commit hook in [.githooks/pre-commit](.githooks/pre-commit) runs both
 before each commit and stops the commit when one fails. It needs the `rustfmt`
 and `clippy` components. Turn it on once per clone:

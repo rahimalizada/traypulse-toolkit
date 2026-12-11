@@ -365,3 +365,15 @@ unsafe extern "system" fn window_proc(
     _ => DefWindowProcW(hwnd, message, wparam, lparam),
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn scale_sizes_pixels_for_the_monitor_dpi() {
+    assert_eq!(scale(120, 96), 120);
+    assert_eq!(scale(120, 144), 180);
+    assert_eq!(scale(16, 120), 20);
+  }
+}

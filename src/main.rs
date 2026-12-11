@@ -647,3 +647,74 @@ fn main() {
     }
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn ticks_joins_the_two_halves_of_a_filetime() {
+    let time = FILETIME {
+      dwLowDateTime: 2,
+      dwHighDateTime: 1,
+    };
+    assert_eq!(ticks(time), 4_294_967_298);
+  }
+
+  #[test]
+  fn level_color_takes_the_first_level_the_percentage_is_below() {
+    assert_eq!(level_color(0, LEVELS), TEAL);
+    assert_eq!(level_color(24, LEVELS), TEAL);
+    assert_eq!(level_color(25, LEVELS), GREEN);
+    assert_eq!(level_color(96, LEVELS), RED);
+    assert_eq!(level_color(97, LEVELS), DARK_RED);
+    assert_eq!(level_color(100, LEVELS), DARK_RED);
+  }
+
+  #[test]
+  fn fill_share_is_true_from_25_percent_up() {
+    assert_eq!(fill_share(25), 0.25);
+    assert_eq!(fill_share(60), 0.6);
+    assert_eq!(fill_share(100), 1.0);
+  }
+
+  #[test]
+  fn fill_share_caps_at_full() {
+    assert_eq!(fill_share(150), 1.0);
+  }
+
+  #[test]
+  fn fill_share_stretches_low_values_so_they_stay_visible() {
+    assert_eq!(fill_share(0), 0.0);
+    // 1% fills more than 1% of the icon, and each step up still shows.
+    let shares = [1, 5, 10, 24].map(fill_share);
+    assert!(shares[0] > 0.05, "1% fills {}", shares[0]);
+    assert!(
+      shares.windows(2).all(|pair| pair[0] < pair[1]),
+      "{shares:?}"
+    );
+    assert!(shares[3] < 0.25, "24% fills {}", shares[3]);
+  }
+
+  #[test]
+  fn counted_mask_leaves_out_hidden_core_types() {
+    CORE_TYPES.set([
+      CoreType {
+        mask: 0b0011,
+        cores: 2,
+      },
+      CoreType {
+        mask: 0b1100,
+        cores: 2,
+      },
+      CoreType {
+        mask: 0b1_0000,
+        cores: 1,
+      },
+    ]);
+    assert_eq!(counted_mask(0b000), 0b1_1111);
+    assert_eq!(counted_mask(0b010), 0b1_0011);
+    assert_eq!(counted_mask(0b101), 0b0_1100);
+    assert_eq!(counted_mask(0b111), 0);
+  }
+}
