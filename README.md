@@ -23,7 +23,11 @@ under 1.5 MB of memory.
 
 Right-click a tray icon → **Turn off monitor**. A dark overlay dims every
 display and counts down 10 seconds, then all displays turn off. Move the mouse
-or press a key to turn them back on.
+or press a key to turn them back on. Only the displays go off: the PC keeps
+running, also on laptops with Modern Standby, where turning the displays off
+directly would put them to sleep. For that, TrayPulse Toolkit sets the power
+plan's "turn off the screen" timeout to 1 second until the displays are off,
+then puts yours back. A video that keeps the screen on stops it.
 
 - **Enter**: turn them off now.
 - **Esc**: cancel.

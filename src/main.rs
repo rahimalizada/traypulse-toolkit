@@ -597,6 +597,7 @@ fn main() {
     if GetLastError() == ERROR_ALREADY_EXISTS {
       return;
     }
+    overlay::restore_screen_timeouts();
     let instance = GetModuleHandleW(null());
     let class_name = wide("TrayPulseToolkit");
     let mut class: WNDCLASSW = zeroed();
