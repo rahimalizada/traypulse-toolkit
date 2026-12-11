@@ -33,6 +33,9 @@ use windows_sys::Win32::System::Threading::{
   CreateMutexW, CreateProcessW, GetSystemTimes, PROCESS_INFORMATION, STARTUPINFOW,
 };
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+  RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+};
 use windows_sys::Win32::UI::Shell::{
   ShellExecuteW, Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
   NIM_MODIFY, NOTIFYICONDATAW,
@@ -51,6 +54,8 @@ const QUIT_CMD: usize = 1;
 const CORES_CMD: usize = 2; // plus the index in CORE_LABELS
 const TURN_OFF_CMD: usize = 100;
 const TURN_OFF_FLAG: &str = "--turn-off-monitor";
+// Ctrl+Alt+Shift+M starts Turn off monitor from anywhere.
+const TURN_OFF_HOTKEY: i32 = 1;
 const CORE_LABELS: [&str; 3] = [
   "Performance cores",
   "Efficiency cores",
@@ -94,6 +99,8 @@ thread_local! {
   static SHOWN_CPU: Cell<u32> = const { Cell::new(u32::MAX) };
   static SHOWN_MEM: Cell<u32> = const { Cell::new(u32::MAX) };
   static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+  // False when another app holds the shortcut: the menu then leaves it out.
+  static HAS_HOTKEY: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -460,7 +467,11 @@ fn show_menu(hwnd: HWND) {
       }
       AppendMenuW(menu, MF_SEPARATOR, 0, null());
     }
-    let turn_off = wide("Turn off monitor");
+    let turn_off = wide(if HAS_HOTKEY.get() {
+      "Turn off monitor\tCtrl+Alt+Shift+M"
+    } else {
+      "Turn off monitor"
+    });
     AppendMenuW(menu, MF_STRING, TURN_OFF_CMD, turn_off.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     let label = wide("Quit TrayPulse Toolkit");
@@ -559,7 +570,9 @@ unsafe extern "system" fn window_proc(
     WM_TIMER => refresh(hwnd),
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_RBUTTONUP => show_menu(hwnd),
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_LBUTTONUP => open_task_manager(hwnd),
+    WM_HOTKEY if wparam == TURN_OFF_HOTKEY as WPARAM => start_turn_off_monitor(""),
     WM_DESTROY => {
+      UnregisterHotKey(hwnd, TURN_OFF_HOTKEY);
       Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, MEM_GUID));
       Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, CPU_GUID));
       PostQuitMessage(0);
@@ -621,6 +634,8 @@ fn main() {
       null(),
     );
     TASKBAR_CREATED.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
+    let modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+    HAS_HOTKEY.set(RegisterHotKey(hwnd, TURN_OFF_HOTKEY, modifiers, u32::from(b'M')) != 0);
     load_cores();
     cpu_percent(); // first sample sets the baseline
     add_icons(hwnd);

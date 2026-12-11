@@ -21,7 +21,8 @@ under 1.5 MB of memory.
 
 ## Turn off monitor
 
-Right-click a tray icon → **Turn off monitor**. A dark overlay dims every
+Right-click a tray icon → **Turn off monitor**, or press **Ctrl+Alt+Shift+M**
+anywhere. A dark overlay dims every
 display and counts down 10 seconds, then all displays turn off. Move the mouse
 or press a key to turn them back on. Only the displays go off: the PC keeps
 running, also on laptops with Modern Standby, where turning the displays off
