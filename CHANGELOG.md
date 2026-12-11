@@ -5,6 +5,18 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.10.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.9.0...v0.10.0) (2026-12-11)
+
+
+### Features
+
+* **app:** start Turn off monitor with Ctrl+Alt+Shift+M ([#11](https://github.com/rahimalizada/traypulse-toolkit/issues/11)) ([4cdb238](https://github.com/rahimalizada/traypulse-toolkit/commit/4cdb238deb5b0e2290cdc277a50e4384b6efaa329309571b1cf47998a26d2b4f))
+
+
+### Bug Fixes
+
+* **app:** turn off only the displays, without Modern Standby sleep ([#9](https://github.com/rahimalizada/traypulse-toolkit/issues/9)) ([2d62bda](https://github.com/rahimalizada/traypulse-toolkit/commit/2d62bdab6410d770a67ff9c8cfb762aca2abe195bf84dd4e0c1c42b79daeee78))
+
 ## [0.9.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.8.0...v0.9.0) (2026-12-10)
 
 
