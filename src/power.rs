@@ -236,9 +236,9 @@ pub fn active_plan() -> Option<PlanId> {
     if PowerGetActiveScheme(null_mut(), &mut scheme) != ERROR_SUCCESS {
       return None;
     }
-    let plan = transmute::<GUID, PlanId>(*scheme);
+    let plan = scheme.as_ref().map(|guid| transmute::<GUID, PlanId>(*guid));
     LocalFree(scheme.cast());
-    Some(plan)
+    plan
   }
 }
 
