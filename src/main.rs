@@ -1,8 +1,8 @@
 // TrayPulse Toolkit: two tray icons, memory and CPU, each a bar filled to the current
 // usage and coloured by its level. Hovering an icon shows the percentage.
 // Right-click → choose which core types the CPU icon counts, keep the monitor on
-// (a third icon and a badge show it), turn off the monitor (in a second, short-lived process),
-// or Quit.
+// (a badge on the screen shows it), turn off the monitor (in a second, short-lived
+// process), or Quit.
 // Plain Win32 calls only, so the binary stays small and idle cost stays near zero.
 #![windows_subsystem = "windows"]
 // The preview build replaces main, which leaves the tray loop unused.
@@ -22,8 +22,8 @@ use windows_sys::Wdk::System::SystemInformation::{
   NtQuerySystemInformation, SystemProcessorPerformanceInformation,
 };
 use windows_sys::Win32::Foundation::{
-  CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME, HWND, LPARAM,
-  LRESULT, POINT, RECT, SIZE, WPARAM,
+  CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HWND, LPARAM, LRESULT, POINT, RECT,
+  SIZE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
   CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW,
@@ -36,9 +36,7 @@ use windows_sys::Win32::System::Power::{
   RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
 };
 use windows_sys::Win32::System::Registry::{
-  RegCloseKey, RegEnumKeyW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY_CURRENT_USER,
-  KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, RRF_RT_REG_DWORD,
-  RRF_RT_REG_SZ,
+  RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD,
 };
 use windows_sys::Win32::System::SystemInformation::{
   GetSystemCpuSetInformation, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_CPU_SET_INFORMATION,
@@ -66,12 +64,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 // the exe path it was first used from: a moved exe needs new GUIDs.
 const MEM_GUID: GUID = GUID::from_u128(0xdf24b351_e721_4e74_8f33_41f1a549000c);
 const CPU_GUID: GUID = GUID::from_u128(0x5ab7fc9d_67d1_4694_8694_cc4c06926d7c);
-const KEEP_ON_GUID: GUID = GUID::from_u128(0xf5568441_f32f_4f58_80ac_07e53768384f);
 // The window class; the installer and Turn off monitor find the tray app by it.
 const TRAY_CLASS: &str = "TrayPulseToolkit";
 const WM_TRAY: u32 = WM_APP + 1;
-// Clicks on the Keep monitor on icon.
-const WM_KEEP_ON_TRAY: u32 = WM_APP + 2;
+// Clicks on Keep monitor on's badge.
+const WM_BADGE: u32 = WM_APP + 2;
 // Turn off monitor asks to end Keep monitor on; the answer is 1 once nothing is
 // left to restore.
 const WM_END_KEEP_ON: u32 = WM_APP + 3;
@@ -124,10 +121,8 @@ const LEVELS: &[(u32, [u8; 4])] = &[
 ];
 // Below this percentage both icons stretch their fill, so low values stay visible.
 const STRETCH_BELOW: f32 = 25.0;
-// Keep monitor on's icon: on or off, so not one of the level colours.
+// Keep monitor on's cup: on or off, so not one of the level colours.
 const BLUE: [u8; 4] = [246, 130, 59, 255];
-// `IsPromoted` of a tray icon that stays on the taskbar.
-static ALWAYS_SHOW: u32 = 1;
 // Keep monitor on's badge: sizes in pixels at 96 DPI, scaled for the main display.
 const BADGE_SIZE: i32 = 34;
 const BADGE_MARGIN: i32 = 12;
@@ -418,17 +413,8 @@ fn pie_icon(percent: u32, levels: &Levels) -> HICON {
   smooth_icon(size, sample)
 }
 
-/// A coffee cup seen from the side, for Keep monitor on.
-fn cup_icon() -> HICON {
-  let size = tray_size();
-  smooth_icon(size, |px, py| {
-    // The cup is drawn on a 16×16 grid, whatever the icon size.
-    let unit = 16.0 / size as f32;
-    in_cup((px + 0.5) * unit, (py + 0.5) * unit).then_some(BLUE)
-  })
-}
-
-/// Whether a point of the 16×16 grid is part of the cup.
+/// Whether a point of a 16×16 grid is part of the cup: a coffee cup seen from the
+/// side, for Keep monitor on.
 fn in_cup(x: f32, y: f32) -> bool {
   // The sides are straight, then round into the bottom.
   let inset = ((y - 10.0).max(0.0) / 4.0).powi(2) * 3.0;
@@ -514,25 +500,8 @@ fn copy_text(field: &mut [u16], text: &str) {
   }
 }
 
-fn show_keep_on(hwnd: HWND, action: u32, plugged_in: bool) {
-  let mut data = notify_data(hwnd, KEEP_ON_GUID);
-  data.uFlags |= NIF_ICON | NIF_TIP | NIF_MESSAGE;
-  data.uCallbackMessage = WM_KEEP_ON_TRAY;
-  data.hIcon = cup_icon();
-  let tip = if plugged_in {
-    "Monitor stays on: off after 1 h idle"
-  } else {
-    "Monitor stays on: off after 30 min idle"
-  };
-  copy_text(&mut data.szTip, tip);
-  unsafe {
-    Shell_NotifyIconW(action, &data);
-    DestroyIcon(data.hIcon);
-  }
-}
-
-/// Shows Keep monitor on's badge: a small cup above the taskbar, for when the tray
-/// is hidden, such as behind a full-screen app.
+/// Shows Keep monitor on's badge: a small cup above the taskbar. Not a tray icon, so
+/// it also shows while the taskbar is hidden, such as behind a full-screen app.
 fn show_badge(owner: HWND) {
   unsafe {
     let instance = GetModuleHandleW(null());
@@ -747,15 +716,9 @@ unsafe extern "system" fn badge_proc(
       BADGE_HOVERED.set(false);
       draw_badge();
     }
-    // The same menus as the tray icon's. Posted, so they open outside this window's
-    // DPI awareness, and may close this window.
+    // Posted, so the menus open outside this window's DPI awareness, and may close it.
     WM_LBUTTONUP | WM_RBUTTONUP => {
-      PostMessageW(
-        GetWindow(badge, GW_OWNER),
-        WM_KEEP_ON_TRAY,
-        0,
-        msg as LPARAM,
-      );
+      PostMessageW(GetWindow(badge, GW_OWNER), WM_BADGE, 0, msg as LPARAM);
     }
     // The main display, its scale or the taskbar changed.
     WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => draw_badge(),
@@ -764,72 +727,7 @@ unsafe extern "system" fn badge_proc(
   0
 }
 
-/// Takes the Keep monitor on icon out of the hidden area behind the `^` arrow,
-/// unless the user has already chosen where it goes. Windows has no call for this:
-/// Explorer keeps one key per icon and reads `IsPromoted` from it, undocumented.
-fn promote_keep_on_icon() {
-  let GUID {
-    data1,
-    data2,
-    data3,
-    data4: d,
-  } = KEEP_ON_GUID;
-  let guid = wide(&format!(
-    "{{{data1:08X}-{data2:04X}-{data3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
-    d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
-  ));
-  let (guid_name, promoted_name) = (wide("IconGuid"), wide("IsPromoted"));
-  unsafe {
-    let mut icons = null_mut();
-    let path = wide("Control Panel\\NotifyIconSettings");
-    let access = KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | KEY_SET_VALUE;
-    if RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, access, &mut icons) != 0 {
-      return; // Windows 10 has no such key
-    }
-    let mut icon = [0u16; 64];
-    let mut index = 0;
-    while RegEnumKeyW(icons, index, icon.as_mut_ptr(), icon.len() as u32) == 0 {
-      index += 1;
-      let mut found = [0u16; 39];
-      let mut len = size_of_val(&found) as u32;
-      let read = RegGetValueW(
-        icons,
-        icon.as_ptr(),
-        guid_name.as_ptr(),
-        RRF_RT_REG_SZ,
-        null_mut(),
-        found.as_mut_ptr().cast(),
-        &mut len,
-      );
-      if read != 0 || found[..] != guid[..] {
-        continue;
-      }
-      let chosen = RegGetValueW(
-        icons,
-        icon.as_ptr(),
-        promoted_name.as_ptr(),
-        RRF_RT_REG_DWORD,
-        null_mut(),
-        null_mut(),
-        null_mut(),
-      );
-      if chosen == ERROR_FILE_NOT_FOUND {
-        RegSetKeyValueW(
-          icons,
-          icon.as_ptr(),
-          promoted_name.as_ptr(),
-          REG_DWORD,
-          (&raw const ALWAYS_SHOW).cast(),
-          size_of::<u32>() as u32,
-        );
-      }
-    }
-    RegCloseKey(icons);
-  }
-}
-
-/// Shows a Windows notification. It belongs to the memory icon, which is always
-/// there: one from the Keep monitor on icon would vanish with it.
+/// Shows a Windows notification. Each belongs to a tray icon: this is the memory one's.
 fn notify(hwnd: HWND, title: &str, text: &str) {
   let mut data = notify_data(hwnd, MEM_GUID);
   data.uFlags |= NIF_INFO;
@@ -856,8 +754,6 @@ fn start_keep_on(hwnd: HWND) {
   POWER_NOTIFICATIONS.set(POWER_EVENTS.map(|event| unsafe {
     RegisterPowerSettingNotification(hwnd, &event, DEVICE_NOTIFY_WINDOW_HANDLE)
   }));
-  show_keep_on(hwnd, NIM_ADD, plugged_in);
-  promote_keep_on_icon();
   show_badge(hwnd);
 }
 
@@ -867,15 +763,11 @@ fn end_keep_on(hwnd: HWND) -> bool {
   if KEEP_ON.take().is_none() {
     return true;
   }
-  // Before the icon: the shell can be slow to answer while Windows shuts down.
   let restored = power::restore_saved();
   for notification in POWER_NOTIFICATIONS.replace([0; 3]) {
     unsafe { UnregisterPowerSettingNotification(notification) };
   }
-  unsafe {
-    DestroyWindow(BADGE.replace(null_mut()));
-    Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, KEEP_ON_GUID));
-  }
+  unsafe { DestroyWindow(BADGE.replace(null_mut())) };
   if !restored {
     notify(
       hwnd,
@@ -920,7 +812,6 @@ fn check_power(hwnd: HWND) {
           plugged_in,
           ..keep_on
         }));
-        show_keep_on(hwnd, NIM_MODIFY, plugged_in);
         draw_badge();
       }
     }
@@ -941,14 +832,11 @@ fn refresh(hwnd: HWND) {
 fn add_icons(hwnd: HWND) {
   // A crashed run can leave its icons behind, and adding a GUID that is
   // already in the tray fails: remove any first.
-  for guid in [MEM_GUID, CPU_GUID, KEEP_ON_GUID] {
+  for guid in [MEM_GUID, CPU_GUID] {
     unsafe { Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, guid)) };
   }
   show(hwnd, &MEM, NIM_ADD, 0);
   show(hwnd, &CPU, NIM_ADD, 0);
-  if let Some(keep_on) = KEEP_ON.get() {
-    show_keep_on(hwnd, NIM_ADD, keep_on.plugged_in);
-  }
   SHOWN_MEM.set(u32::MAX);
   SHOWN_CPU.set(u32::MAX);
   refresh(hwnd);
@@ -1022,7 +910,7 @@ fn show_menu(hwnd: HWND) {
   }
 }
 
-/// The small menu of the Keep monitor on icon.
+/// The small menu of Keep monitor on's badge.
 fn show_keep_on_menu(hwnd: HWND) {
   unsafe {
     let menu = CreatePopupMenu();
@@ -1122,8 +1010,8 @@ unsafe extern "system" fn window_proc(
     WM_TIMER => refresh(hwnd),
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_RBUTTONUP => show_menu(hwnd),
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_LBUTTONUP => open_task_manager(hwnd),
-    WM_KEEP_ON_TRAY if (lparam as u32 & 0xFFFF) == WM_RBUTTONUP => show_menu(hwnd),
-    WM_KEEP_ON_TRAY if (lparam as u32 & 0xFFFF) == WM_LBUTTONUP => show_keep_on_menu(hwnd),
+    WM_BADGE if lparam as u32 == WM_RBUTTONUP => show_menu(hwnd),
+    WM_BADGE if lparam as u32 == WM_LBUTTONUP => show_keep_on_menu(hwnd),
     WM_POWERBROADCAST => {
       check_power(hwnd);
       return 1;

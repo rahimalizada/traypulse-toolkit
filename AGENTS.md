@@ -5,8 +5,8 @@ Read [README.md](README.md) first for what the app does.
 
 ## The project
 
-- One small Windows tray app: memory and CPU usage as two tray icons, and a third,
-  with a badge above the taskbar, while Keep monitor on is on.
+- One small Windows tray app: memory and CPU usage as two tray icons, and a
+  badge above the taskbar while Keep monitor on is on.
 - Three source files for the app. Add another only when one clearly stops being
   readable:
   - [src/main.rs](src/main.rs): the tray app, its icons, menus and messages.
@@ -39,7 +39,7 @@ Read [README.md](README.md) first for what the app does.
   only when its percentage changes.
 - **Free what you create.** Every `CreateIcon` has a `DestroyIcon`, every
   `CreatePopupMenu` a `DestroyMenu`.
-- **Keep the icon GUIDs** (`MEM_GUID`, `CPU_GUID`, `KEEP_ON_GUID`).
+- **Keep the icon GUIDs** (`MEM_GUID`, `CPU_GUID`).
   Changing them resets the tray order users have set.
 - Match the existing style: 2-space indent ([rustfmt.toml](rustfmt.toml)), short
   doc comments that say why.

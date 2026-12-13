@@ -28,11 +28,10 @@ For work that goes on while you do not touch the PC. Right-click a tray icon →
 It raises the power plan's screen and sleep timeouts and puts yours back when it
 ends. Timeouts that are already longer, or "never", stay as they are.
 
-Turned on while plugged in, it stays on when you unplug. While it is on, a blue cup
-icon shows in the tray: left-click it → **Stop keeping monitor on**. The same cup
-shows as a small dim badge above the taskbar on the main display, also over most
-full-screen apps: hover it to see the limit, click it for the same menu. It also
-ends when:
+Turned on while plugged in, it stays on when you unplug. While it is on, a small dim
+badge with a blue cup shows above the taskbar on the main display, also over most
+full-screen apps. Hover it to see the limit; left-click it → **Stop keeping monitor
+on**. It also ends when:
 
 - you plug in. Turn it on again for the 1 hour;
 - the battery is at 20% or less while unplugged;
@@ -280,14 +279,12 @@ explorer shell:startup
 
 Windows 11 decides where tray icons sit, and new icons start in the hidden
 area behind the `^` arrow. Drag the icons onto the taskbar in the order you
-want, once. The Keep monitor on icon goes onto the taskbar by itself; drag it
-behind the arrow and it stays there. The Microsoft Store version may not be able to
-do that: drag the icon out while it shows. Each icon has a fixed GUID, so Windows
-treats it as the same icon on every start and keeps your order.
+want, once. Each icon has a fixed GUID, so Windows treats it as the same icon on
+every start and keeps your order.
 
 Windows ties those GUIDs to the path of the exe it first saw them from. If you
 move `traypulse-toolkit.exe` afterwards, its icons may stop appearing. Move it back,
-or change `MEM_GUID`, `CPU_GUID` and `KEEP_ON_GUID` in
+or change `MEM_GUID` and `CPU_GUID` in
 [src/main.rs](src/main.rs) and rebuild.
 
 ## Privacy
