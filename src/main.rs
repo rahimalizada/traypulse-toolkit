@@ -39,7 +39,8 @@ use windows_sys::Win32::System::Registry::{
   RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD,
 };
 use windows_sys::Win32::System::SystemInformation::{
-  GetSystemCpuSetInformation, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_CPU_SET_INFORMATION,
+  GetSystemCpuSetInformation, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+  SYSTEM_CPU_SET_INFORMATION,
 };
 use windows_sys::Win32::System::Threading::{
   CreateMutexW, CreateProcessW, GetSystemTimes, PROCESS_INFORMATION, STARTUPINFOW,
@@ -50,8 +51,8 @@ use windows_sys::Win32::UI::HiDpi::{
   DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-  RegisterHotKey, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-  TME_LEAVE, TRACKMOUSEEVENT,
+  GetLastInputInfo, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, LASTINPUTINFO, MOD_ALT,
+  MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::Shell::{
   ShellExecuteW, Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD,
@@ -88,11 +89,13 @@ const CORE_LABELS: [&str; 3] = [
   "Efficiency cores",
   "Low-power efficiency cores",
 ];
-// What can end Keep monitor on: the charger, the battery level, the power plan.
-const POWER_EVENTS: [GUID; 3] = [
+// What can end Keep monitor on (the charger, the battery level, the power plan) or
+// change the minutes in its badge (the screen timeout).
+const POWER_EVENTS: [GUID; 4] = [
   GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548), // GUID_ACDC_POWER_SOURCE
   GUID::from_u128(0xa7ad8041_b45a_4cae_87a3_eecbb468a9e1), // GUID_BATTERY_PERCENTAGE_REMAINING
   GUID::from_u128(0x31f9f286_5084_42fe_b720_2b0264993763), // GUID_ACTIVE_POWERSCHEME
+  GUID::from_u128(0x3c0bc021_c8a8_4e07_a973_6b14cbcb2b7e), // GUID_VIDEO_POWERDOWN_TIMEOUT
 ];
 // The user's choice, in HKEY_CURRENT_USER: bit i set leaves core type i out.
 const SETTINGS_KEY: &str = "Software\\TrayPulse Toolkit";
@@ -158,10 +161,12 @@ thread_local! {
   static KEEP_ON: Cell<Option<KeepOn>> = const { Cell::new(None) };
   static BADGE: Cell<HWND> = const { Cell::new(null_mut()) };
   static BADGE_HOVERED: Cell<bool> = const { Cell::new(false) };
+  static BADGE_MINUTES: Cell<Option<u32>> = const { Cell::new(None) };
   // The badge's Stop button in its window; empty while the badge is closed.
   static BADGE_STOP: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) };
   static BADGE_STOP_HOVERED: Cell<bool> = const { Cell::new(false) };
-  static POWER_NOTIFICATIONS: Cell<[HPOWERNOTIFY; 3]> = const { Cell::new([0; 3]) };
+  static POWER_NOTIFICATIONS: Cell<[HPOWERNOTIFY; POWER_EVENTS.len()]> =
+    const { Cell::new([0; POWER_EVENTS.len()]) };
 }
 
 /// Keep monitor on while it is on.
@@ -169,6 +174,7 @@ thread_local! {
 struct KeepOn {
   plan: power::PlanId,
   plugged_in: bool,
+  screen_seconds: u32,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -568,13 +574,37 @@ fn blend(under: [u8; 4], over: [u8; 4], share: u8) -> [u8; 4] {
   })
 }
 
-/// Draws and places the badge: the cup, and while the mouse is over it, the limit
-/// and a Stop button to its left.
+/// Whole minutes until the screen goes off, after `idle_ms` without input. `None` when
+/// it never does.
+fn minutes_left(screen_seconds: u32, idle_ms: u32) -> Option<u32> {
+  let left = screen_seconds.saturating_sub(idle_ms / 1000);
+  (screen_seconds != 0).then_some(left.div_ceil(60))
+}
+
+/// `minutes_left` now.
+fn badge_minutes(keep_on: &KeepOn) -> Option<u32> {
+  let mut input = LASTINPUTINFO {
+    cbSize: size_of::<LASTINPUTINFO>() as u32,
+    dwTime: 0,
+  };
+  // Both count milliseconds since Windows started and wrap after 49 days. Signed,
+  // since an app can send input with a later time: that is no time without input.
+  let idle_ms = unsafe {
+    GetLastInputInfo(&mut input);
+    GetTickCount().wrapping_sub(input.dwTime) as i32
+  };
+  minutes_left(keep_on.screen_seconds, idle_ms.max(0) as u32)
+}
+
+/// Draws and places the badge: the cup with the minutes left beside it, and a Stop
+/// button between them while the mouse is over it.
 fn draw_badge() {
   let (badge, Some(keep_on)) = (BADGE.get(), KEEP_ON.get()) else {
     return;
   };
   let hovered = BADGE_HOVERED.get();
+  let minutes = badge_minutes(&keep_on);
+  BADGE_MINUTES.set(minutes);
   unsafe {
     let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let dpi = GetDpiForWindow(badge);
@@ -596,11 +626,13 @@ fn draw_badge() {
     metrics.lfMessageFont.lfQuality = ANTIALIASED_QUALITY;
     let font = CreateFontIndirectW(&metrics.lfMessageFont);
     let old_font = SelectObject(dc, font);
-    let text = wide(if keep_on.plugged_in {
-      "Off after 1 h idle"
-    } else {
-      "Off after 30 min idle"
+    let text = wide(&match minutes {
+      Some(minutes) if hovered => format!("Off in {minutes} min"),
+      Some(minutes) => format!("{minutes} min"),
+      None if hovered => "Stays on".to_string(),
+      None => String::new(),
     });
+    let has_text = hovered || minutes.is_some();
 
     let stop_text = wide("Stop");
     let text_width = |text: &[u16]| {
@@ -620,15 +652,18 @@ fn draw_badge() {
     let mut width = height;
     let mut text_area: RECT = zeroed();
     let mut stop: RECT = zeroed();
-    if hovered {
+    if has_text {
       text_area.left = height / 2;
       text_area.right = text_area.left + text_width(&text);
       text_area.bottom = height;
+      width = text_area.right + s(BADGE_GAP) + (height + cup) / 2;
+    }
+    if hovered {
       stop.left = text_area.right + s(BADGE_GAP);
       stop.right = stop.left + text_width(&stop_text) + 2 * s(BADGE_STOP_PADDING);
       stop.top = (height - s(BADGE_STOP_HEIGHT)) / 2;
       stop.bottom = stop.top + s(BADGE_STOP_HEIGHT);
-      width = stop.right + s(BADGE_GAP) + (height + cup) / 2;
+      width += stop.right - stop.left + s(BADGE_GAP);
     }
     BADGE_STOP.set(stop);
     let stop_color = if BADGE_STOP_HOVERED.get() {
@@ -669,7 +704,7 @@ fn draw_badge() {
           *pixel = blend(*pixel, stop_color, (cover * 255.0).round() as u8);
         }
       }
-      if hovered {
+      if has_text {
         SetBkMode(dc, TRANSPARENT as _);
         SetTextColor(dc, BADGE_TEXT_COLOR);
         DrawTextW(
@@ -679,6 +714,8 @@ fn draw_badge() {
           &mut text_area,
           DT_SINGLELINE | DT_VCENTER,
         );
+      }
+      if hovered {
         SetTextColor(dc, BADGE_STOP_TEXT_COLOR);
         DrawTextW(
           dc,
@@ -687,8 +724,9 @@ fn draw_badge() {
           &mut stop,
           DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
-        GdiFlush(); // the text has to be in the pixels before they are read
       }
+      // The text has to be in the pixels before they are read.
+      GdiFlush();
       // Last, since GDI text clears the alpha. Layered windows take colours already
       // multiplied by it.
       for (i, pixel) in pixels.iter_mut().enumerate() {
@@ -808,7 +846,11 @@ fn start_keep_on(hwnd: HWND) {
     return;
   };
   let plugged_in = supply.plugged_in == Some(true);
-  KEEP_ON.set(Some(KeepOn { plan, plugged_in }));
+  KEEP_ON.set(Some(KeepOn {
+    plan,
+    plugged_in,
+    screen_seconds: power::screen_seconds(plan, plugged_in),
+  }));
   POWER_NOTIFICATIONS.set(POWER_EVENTS.map(|event| unsafe {
     RegisterPowerSettingNotification(hwnd, &event, DEVICE_NOTIFY_WINDOW_HANDLE)
   }));
@@ -822,7 +864,7 @@ fn end_keep_on(hwnd: HWND) -> bool {
     return true;
   }
   let restored = power::restore_saved();
-  for notification in POWER_NOTIFICATIONS.replace([0; 3]) {
+  for notification in POWER_NOTIFICATIONS.replace([0; POWER_EVENTS.len()]) {
     unsafe { UnregisterPowerSettingNotification(notification) };
   }
   unsafe { DestroyWindow(BADGE.replace(null_mut())) };
@@ -865,13 +907,12 @@ fn check_power(hwnd: HWND) {
     }
     None => {
       let plugged_in = supply.plugged_in.unwrap_or(keep_on.plugged_in);
-      if plugged_in != keep_on.plugged_in {
-        KEEP_ON.set(Some(KeepOn {
-          plugged_in,
-          ..keep_on
-        }));
-        draw_badge();
-      }
+      let screen_seconds = power::screen_seconds(keep_on.plan, plugged_in);
+      KEEP_ON.set(Some(KeepOn {
+        plugged_in,
+        screen_seconds,
+        ..keep_on
+      }));
     }
   }
 }
@@ -884,6 +925,12 @@ fn refresh(hwnd: HWND) {
   let cpu = cpu_percent();
   if SHOWN_CPU.replace(cpu) != cpu {
     show(hwnd, &CPU, NIM_MODIFY, cpu);
+  }
+  if KEEP_ON
+    .get()
+    .is_some_and(|keep_on| badge_minutes(&keep_on) != BADGE_MINUTES.get())
+  {
+    draw_badge();
   }
 }
 
@@ -1159,6 +1206,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn minutes_left_counts_down_in_whole_minutes_from_the_limit() {
+    const HOUR: u32 = 3600;
+    assert_eq!(minutes_left(HOUR, 0), Some(60));
+    // A part of a minute counts as one, so the number holds still while the user works.
+    assert_eq!(minutes_left(HOUR, 59_999), Some(60));
+    assert_eq!(minutes_left(HOUR, 60_000), Some(59));
+    assert_eq!(minutes_left(HOUR, 3_599_000), Some(1));
+    assert_eq!(minutes_left(HOUR, 3_600_000), Some(0));
+    assert_eq!(minutes_left(HOUR, 9_000_000), Some(0));
+    assert_eq!(minutes_left(2 * HOUR, 0), Some(120));
+  }
+
+  #[test]
+  fn minutes_left_is_none_when_the_screen_never_goes_off() {
+    assert_eq!(minutes_left(0, 60_000), None);
+  }
 
   #[test]
   fn blend_goes_from_the_lower_colour_to_the_upper_one() {

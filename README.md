@@ -30,7 +30,9 @@ ends. Timeouts that are already longer, or "never", stay as they are.
 
 Turned on while plugged in, it stays on when you unplug. While it is on, a small dim
 badge with a blue cup shows above the taskbar on the main display, also over most
-full-screen apps. Hover it to see the limit and the **Stop** button. It also ends
+full-screen apps. Beside the cup are the minutes left until the screen goes off; any
+mouse or keyboard input starts them again. Hover the badge for the **Stop** button.
+A playing video can keep the screen on after they run out. Keep monitor on also ends
 when:
 
 - you plug in. Turn it on again for the 1 hour;
