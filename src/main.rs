@@ -1,7 +1,7 @@
 // TrayPulse Toolkit: two tray icons, memory and CPU, each a bar filled to the current
 // usage and coloured by its level. Hovering an icon shows the percentage.
 // Right-click → choose which core types the CPU icon counts, keep the monitor on
-// (a third icon shows it), turn off the monitor (in a second, short-lived process),
+// (a third icon and a badge show it), turn off the monitor (in a second, short-lived process),
 // or Quit.
 // Plain Win32 calls only, so the binary stays small and idle cost stays near zero.
 #![windows_subsystem = "windows"]
@@ -23,7 +23,13 @@ use windows_sys::Wdk::System::SystemInformation::{
 };
 use windows_sys::Win32::Foundation::{
   CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME, HWND, LPARAM,
-  LRESULT, POINT, WPARAM,
+  LRESULT, POINT, RECT, SIZE, WPARAM,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+  CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW,
+  GdiFlush, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY,
+  BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_SINGLELINE,
+  DT_VCENTER, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{
@@ -41,8 +47,13 @@ use windows_sys::Win32::System::Threading::{
   CreateMutexW, CreateProcessW, GetSystemTimes, PROCESS_INFORMATION, STARTUPINFOW,
 };
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
+use windows_sys::Win32::UI::HiDpi::{
+  GetDpiForWindow, SetThreadDpiAwarenessContext, SystemParametersInfoForDpi,
+  DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-  RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+  RegisterHotKey, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+  TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::Shell::{
   ShellExecuteW, Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD,
@@ -117,6 +128,18 @@ const STRETCH_BELOW: f32 = 25.0;
 const BLUE: [u8; 4] = [246, 130, 59, 255];
 // `IsPromoted` of a tray icon that stays on the taskbar.
 static ALWAYS_SHOW: u32 = 1;
+// Keep monitor on's badge: sizes in pixels at 96 DPI, scaled for the main display.
+const BADGE_SIZE: i32 = 34;
+const BADGE_MARGIN: i32 = 12;
+const BADGE_CUP_SIZE: i32 = 18;
+const BADGE_TEXT_SIZE: i32 = 12;
+const BADGE_COLOR: [u8; 4] = [65, 68, 68, 255];
+const BADGE_TEXT_COLOR: u32 = 0x00E8EFF1; // 0x00BBGGRR
+                                          // How opaque the badge is, out of 255. Dim at rest: it can stay for hours, and a
+                                          // fixed bright spot wears an OLED display.
+const BADGE_ALPHA: u8 = 150;
+// In windows-sys this one constant needs the whole Win32_UI_Controls feature.
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const BORDER: [u8; 4] = [200, 200, 200, 255];
 const EMPTY: [u8; 4] = [40, 40, 40, 255];
 
@@ -131,6 +154,8 @@ thread_local! {
   // False when another app holds the shortcut: the menu then leaves it out.
   static HAS_HOTKEY: Cell<bool> = const { Cell::new(false) };
   static KEEP_ON: Cell<Option<KeepOn>> = const { Cell::new(None) };
+  static BADGE: Cell<HWND> = const { Cell::new(null_mut()) };
+  static BADGE_HOVERED: Cell<bool> = const { Cell::new(false) };
   static POWER_NOTIFICATIONS: Cell<[HPOWERNOTIFY; 3]> = const { Cell::new([0; 3]) };
 }
 
@@ -399,37 +424,44 @@ fn cup_icon() -> HICON {
   smooth_icon(size, |px, py| {
     // The cup is drawn on a 16×16 grid, whatever the icon size.
     let unit = 16.0 / size as f32;
-    let (x, y) = ((px + 0.5) * unit, (py + 0.5) * unit);
-    // The sides are straight, then round into the bottom.
-    let inset = ((y - 10.0).max(0.0) / 4.0).powi(2) * 3.0;
-    let body = (3.0..14.0).contains(&y) && (1.0 + inset..11.5 - inset).contains(&x);
-    let from_handle = ((x - 11.5).powi(2) + (y - 7.0).powi(2)).sqrt();
-    let handle = x >= 11.5 && (2.0..3.8).contains(&from_handle);
-    (body || handle).then_some(BLUE)
+    in_cup((px + 0.5) * unit, (py + 0.5) * unit).then_some(BLUE)
   })
 }
 
-/// Builds an icon whose pixels each average a 4×4 grid of samples, so its edges are smooth.
+/// Whether a point of the 16×16 grid is part of the cup.
+fn in_cup(x: f32, y: f32) -> bool {
+  // The sides are straight, then round into the bottom.
+  let inset = ((y - 10.0).max(0.0) / 4.0).powi(2) * 3.0;
+  let body = (3.0..14.0).contains(&y) && (1.0 + inset..11.5 - inset).contains(&x);
+  let from_handle = ((x - 11.5).powi(2) + (y - 7.0).powi(2)).sqrt();
+  let handle = x >= 11.5 && (2.0..3.8).contains(&from_handle);
+  body || handle
+}
+
+/// Builds an icon with smooth edges from a colour at each point.
 fn smooth_icon(size: usize, sample: impl Fn(f32, f32) -> Option<[u8; 4]>) -> HICON {
+  make_icon(size, |x, y| smooth_pixel(x as f32, y as f32, &sample))
+}
+
+/// A pixel that averages a 4×4 grid of samples; its alpha is the share inside.
+fn smooth_pixel(x: f32, y: f32, sample: impl Fn(f32, f32) -> Option<[u8; 4]>) -> Option<[u8; 4]> {
   const GRID: usize = 4;
-  make_icon(size, |x, y| {
-    let (mut sum, mut inside) = ([0u32; 3], 0u32);
-    for sy in 0..GRID {
-      for sx in 0..GRID {
-        let offset = |s: usize| (s as f32 + 0.5) / GRID as f32 - 0.5;
-        if let Some(c) = sample(x as f32 + offset(sx), y as f32 + offset(sy)) {
-          (0..3).for_each(|i| sum[i] += u32::from(c[i]));
-          inside += 1;
-        }
+  let (mut sum, mut inside) = ([0u32; 3], 0u32);
+  for sy in 0..GRID {
+    for sx in 0..GRID {
+      let offset = |s: usize| (s as f32 + 0.5) / GRID as f32 - 0.5;
+      if let Some(c) = sample(x + offset(sx), y + offset(sy)) {
+        (0..3).for_each(|i| sum[i] += u32::from(c[i]));
+        inside += 1;
       }
     }
-    if inside == 0 {
-      return None;
-    }
-    let channel = |i: usize| (sum[i] / inside) as u8;
-    let alpha = (255 * inside / (GRID * GRID) as u32) as u8;
-    Some([channel(0), channel(1), channel(2), alpha])
-  })
+  }
+  if inside == 0 {
+    return None;
+  }
+  let channel = |i: usize| (sum[i] / inside) as u8;
+  let alpha = (255 * inside / (GRID * GRID) as u32) as u8;
+  Some([channel(0), channel(1), channel(2), alpha])
 }
 
 fn notify_data(hwnd: HWND, guid: GUID) -> NOTIFYICONDATAW {
@@ -497,6 +529,239 @@ fn show_keep_on(hwnd: HWND, action: u32, plugged_in: bool) {
     Shell_NotifyIconW(action, &data);
     DestroyIcon(data.hIcon);
   }
+}
+
+/// Shows Keep monitor on's badge: a small cup above the taskbar, for when the tray
+/// is hidden, such as behind a full-screen app.
+fn show_badge(owner: HWND) {
+  unsafe {
+    let instance = GetModuleHandleW(null());
+    let class = wide("TrayPulseBadge");
+    let window_class = WNDCLASSW {
+      lpfnWndProc: Some(badge_proc),
+      hInstance: instance,
+      hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+      lpszClassName: class.as_ptr(),
+      ..zeroed()
+    };
+    RegisterClassW(&window_class); // fails after the first time: it is still there
+                                   // This process is not DPI-aware, and Windows would stretch the badge into a
+                                   // blur. A window keeps the awareness of the thread that creates it.
+    let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    let badge = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      class.as_ptr(),
+      wide("Keep monitor on").as_ptr(),
+      WS_POPUP,
+      0,
+      0,
+      0,
+      0,
+      owner,
+      null_mut(),
+      instance,
+      null(),
+    );
+    SetThreadDpiAwarenessContext(before);
+    BADGE.set(badge);
+    BADGE_HOVERED.set(false);
+    draw_badge();
+    ShowWindow(badge, SW_SHOWNOACTIVATE);
+  }
+}
+
+/// How much of a pixel is inside a pill of this size, 0.0–1.0.
+fn pill_cover(x: i32, y: i32, width: i32, height: i32) -> f32 {
+  let radius = height as f32 / 2.0;
+  let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+  let dx = x - x.clamp(radius, width as f32 - radius);
+  let distance = (dx * dx + (y - radius).powi(2)).sqrt();
+  (radius - distance + 0.5).clamp(0.0, 1.0)
+}
+
+/// Draws and places the badge: the cup, and while the mouse is over it, the limit
+/// to its left.
+fn draw_badge() {
+  let (badge, Some(keep_on)) = (BADGE.get(), KEEP_ON.get()) else {
+    return;
+  };
+  let hovered = BADGE_HOVERED.get();
+  unsafe {
+    let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    let dpi = GetDpiForWindow(badge);
+    let s = |value: i32| value * dpi as i32 / 96;
+    let dc = CreateCompatibleDC(null_mut());
+
+    let mut metrics = NONCLIENTMETRICSW {
+      cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+      ..zeroed()
+    };
+    SystemParametersInfoForDpi(
+      SPI_GETNONCLIENTMETRICS,
+      metrics.cbSize,
+      (&raw mut metrics).cast(),
+      0,
+      dpi,
+    );
+    metrics.lfMessageFont.lfHeight = -s(BADGE_TEXT_SIZE);
+    metrics.lfMessageFont.lfQuality = ANTIALIASED_QUALITY;
+    let font = CreateFontIndirectW(&metrics.lfMessageFont);
+    let old_font = SelectObject(dc, font);
+    let text = wide(if keep_on.plugged_in {
+      "Off after 1 h idle"
+    } else {
+      "Off after 30 min idle"
+    });
+
+    let height = s(BADGE_SIZE);
+    let mut width = height;
+    let mut text_area: RECT = zeroed();
+    if hovered {
+      DrawTextW(
+        dc,
+        text.as_ptr(),
+        -1,
+        &mut text_area,
+        DT_CALCRECT | DT_SINGLELINE,
+      );
+      let left = height / 2;
+      width += left + text_area.right;
+      text_area = RECT {
+        left,
+        top: 0,
+        right: left + text_area.right,
+        bottom: height,
+      };
+    }
+
+    let mut info: BITMAPINFO = zeroed();
+    info.bmiHeader = BITMAPINFOHEADER {
+      biSize: size_of::<BITMAPINFOHEADER>() as u32,
+      biWidth: width,
+      biHeight: -height, // top row first
+      biPlanes: 1,
+      biBitCount: 32,
+      ..zeroed()
+    };
+    let mut bits = null_mut();
+    let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if !bitmap.is_null() {
+      let old_bitmap = SelectObject(dc, bitmap);
+      let pixels =
+        std::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), (width * height) as usize);
+      let at = |i: usize| (i as i32 % width, i as i32 / width);
+
+      // The cup sits in the right-hand end, so it stays put when the text opens.
+      let cup = s(BADGE_CUP_SIZE);
+      let (cup_left, cup_top) = (width - (height + cup) / 2, (height - cup) / 2);
+      let unit = 16.0 / cup as f32;
+      for (i, pixel) in pixels.iter_mut().enumerate() {
+        let (x, y) = at(i);
+        let blue = smooth_pixel((x - cup_left) as f32, (y - cup_top) as f32, |px, py| {
+          in_cup((px + 0.5) * unit, (py + 0.5) * unit).then_some(BLUE)
+        });
+        let share = blue.map_or(0, |color| u32::from(color[3]));
+        *pixel = std::array::from_fn(|c| {
+          ((u32::from(BLUE[c]) * share + u32::from(BADGE_COLOR[c]) * (255 - share)) / 255) as u8
+        });
+      }
+      if hovered {
+        SetBkMode(dc, TRANSPARENT as _);
+        SetTextColor(dc, BADGE_TEXT_COLOR);
+        DrawTextW(
+          dc,
+          text.as_ptr(),
+          -1,
+          &mut text_area,
+          DT_SINGLELINE | DT_VCENTER,
+        );
+        GdiFlush(); // the text has to be in the pixels before they are read
+      }
+      // Last, since GDI text clears the alpha. Layered windows take colours already
+      // multiplied by it.
+      for (i, pixel) in pixels.iter_mut().enumerate() {
+        let (x, y) = at(i);
+        let cover = pill_cover(x, y, width, height);
+        pixel[3] = 255;
+        *pixel = pixel.map(|channel| (f32::from(channel) * cover).round() as u8);
+      }
+
+      let mut work: RECT = zeroed();
+      SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
+      let margin = s(BADGE_MARGIN);
+      let position = POINT {
+        x: work.right - margin - width,
+        y: work.bottom - margin - height,
+      };
+      let size = SIZE {
+        cx: width,
+        cy: height,
+      };
+      let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: if hovered { 255 } else { BADGE_ALPHA },
+        AlphaFormat: AC_SRC_ALPHA as u8,
+      };
+      UpdateLayeredWindow(
+        badge,
+        null_mut(),
+        &position,
+        &size,
+        dc,
+        &POINT { x: 0, y: 0 },
+        0,
+        &blend,
+        ULW_ALPHA,
+      );
+      SelectObject(dc, old_bitmap);
+      DeleteObject(bitmap);
+    }
+    SelectObject(dc, old_font);
+    DeleteObject(font);
+    DeleteDC(dc);
+    SetThreadDpiAwarenessContext(before);
+  }
+}
+
+unsafe extern "system" fn badge_proc(
+  badge: HWND,
+  msg: u32,
+  wparam: WPARAM,
+  lparam: LPARAM,
+) -> LRESULT {
+  match msg {
+    WM_MOUSEMOVE => {
+      if !BADGE_HOVERED.replace(true) {
+        let mut track = TRACKMOUSEEVENT {
+          cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+          dwFlags: TME_LEAVE,
+          hwndTrack: badge,
+          dwHoverTime: 0,
+        };
+        TrackMouseEvent(&mut track);
+        draw_badge();
+      }
+    }
+    WM_MOUSELEAVE => {
+      BADGE_HOVERED.set(false);
+      draw_badge();
+    }
+    // The same menus as the tray icon's. Posted, so they open outside this window's
+    // DPI awareness, and may close this window.
+    WM_LBUTTONUP | WM_RBUTTONUP => {
+      PostMessageW(
+        GetWindow(badge, GW_OWNER),
+        WM_KEEP_ON_TRAY,
+        0,
+        msg as LPARAM,
+      );
+    }
+    // The main display, its scale or the taskbar changed.
+    WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => draw_badge(),
+    _ => return DefWindowProcW(badge, msg, wparam, lparam),
+  }
+  0
 }
 
 /// Takes the Keep monitor on icon out of the hidden area behind the `^` arrow,
@@ -593,6 +858,7 @@ fn start_keep_on(hwnd: HWND) {
   }));
   show_keep_on(hwnd, NIM_ADD, plugged_in);
   promote_keep_on_icon();
+  show_badge(hwnd);
   let text = if !supply.has_battery {
     "The screen stays on until 1 hour without input."
   } else if plugged_in {
@@ -614,7 +880,10 @@ fn end_keep_on(hwnd: HWND) -> bool {
   for notification in POWER_NOTIFICATIONS.replace([0; 3]) {
     unsafe { UnregisterPowerSettingNotification(notification) };
   }
-  unsafe { Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, KEEP_ON_GUID)) };
+  unsafe {
+    DestroyWindow(BADGE.replace(null_mut()));
+    Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, KEEP_ON_GUID));
+  }
   if !restored {
     notify(
       hwnd,
@@ -660,6 +929,7 @@ fn check_power(hwnd: HWND) {
           ..keep_on
         }));
         show_keep_on(hwnd, NIM_MODIFY, plugged_in);
+        draw_badge();
       }
     }
   }
@@ -959,6 +1229,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn pill_cover_is_full_inside_and_none_in_the_corners() {
+    let (width, height) = (100, 34);
+    assert_eq!(pill_cover(50, 0, width, height), 1.0);
+    assert_eq!(pill_cover(17, 17, width, height), 1.0);
+    for (x, y) in [(0, 0), (99, 0), (0, 33), (99, 33)] {
+      assert_eq!(pill_cover(x, y, width, height), 0.0);
+    }
+  }
 
   #[test]
   fn ticks_joins_the_two_halves_of_a_filetime() {

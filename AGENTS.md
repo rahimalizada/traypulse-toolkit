@@ -5,8 +5,8 @@ Read [README.md](README.md) first for what the app does.
 
 ## The project
 
-- One small Windows tray app: memory and CPU usage as two tray icons, and a third
-  while Keep monitor on is on.
+- One small Windows tray app: memory and CPU usage as two tray icons, and a third,
+  with a badge above the taskbar, while Keep monitor on is on.
 - Three source files for the app. Add another only when one clearly stops being
   readable:
   - [src/main.rs](src/main.rs): the tray app, its icons, menus and messages.

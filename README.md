@@ -29,7 +29,9 @@ It raises the power plan's screen and sleep timeouts and puts yours back when it
 ends. Timeouts that are already longer, or "never", stay as they are.
 
 Turned on while plugged in, it stays on when you unplug. While it is on, a blue cup
-icon shows in the tray: left-click it → **Stop keeping monitor on**. A Windows
+icon shows in the tray: left-click it → **Stop keeping monitor on**. The same cup
+shows as a small dim badge above the taskbar on the main display, also over most
+full-screen apps: hover it to see the limit, click it for the same menu. A Windows
 notification tells you when it turns on and off; quitting and Turn off monitor end
 it without one. It also ends when:
 
