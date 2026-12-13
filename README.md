@@ -55,10 +55,10 @@ running, also on laptops with Modern Standby, where turning the displays off
 directly would put them to sleep. For that, TrayPulse Toolkit sets the power
 plan's "turn off the screen" timeout to 1 second until the displays are off,
 then puts yours back. A video that keeps the screen on stops it. If Keep monitor
-on is on, it ends when the countdown does; Esc leaves it on.
+on is on, it ends when the countdown does; cancelling leaves it on.
 
 - **Enter**: turn them off now.
-- **Esc**: cancel.
+- **Esc** or a mouse click: cancel.
 
 The menu starts `traypulse-toolkit.exe` a second time, as its own process, and
 that copy shows the countdown and exits. The system components a window needs
