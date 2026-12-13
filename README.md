@@ -2,7 +2,7 @@
 
 Memory and CPU usage as two small icons in the Windows taskbar tray.
 Hover an icon to see the percentage. It can also turn the monitor off, or keep it
-on while you work on battery, all on about 1.5 MB of memory.
+on while you are away from it, all on about 1.5 MB of memory.
 
 ![TrayPulse Toolkit's memory and CPU icons in the Windows tray](assets/store/screenshot-1.png)
 
@@ -22,18 +22,18 @@ on while you work on battery, all on about 1.5 MB of memory.
 
 ## Keep monitor on
 
-For a laptop you unplug and carry along while work goes on. Right-click a tray
-icon → **Keep monitor on**. On battery, the screen then goes off, and the PC to
-sleep, only after 30 minutes without mouse or keyboard input. It raises the power
-plan's two battery timeouts and puts yours back when it ends. Settings for
-plugged in, and timeouts already longer than 30 minutes, stay as they are.
+For work that goes on while you do not touch the PC. Right-click a tray icon →
+**Keep monitor on**. The screen then goes off, and the PC to sleep, only after
+1 hour without mouse or keyboard input when plugged in, or 30 minutes on battery.
+It raises the power plan's screen and sleep timeouts and puts yours back when it
+ends. Timeouts that are already longer, or "never", stay as they are.
 
-You can turn it on before you unplug. While it is on, a blue cup icon shows in the
-tray: left-click it → **Stop keeping monitor on**. A Windows notification tells you
-when it turns on and off; quitting and Turn off monitor end it without one. It also
-ends when:
+Turned on while plugged in, it stays on when you unplug. While it is on, a blue cup
+icon shows in the tray: left-click it → **Stop keeping monitor on**. A Windows
+notification tells you when it turns on and off; quitting and Turn off monitor end
+it without one. It also ends when:
 
-- you plug in;
+- you plug in. Turn it on again for the 1 hour;
 - the battery is at 20% or less while unplugged;
 - Turn off monitor turns the displays off;
 - you switch to another power plan;
@@ -42,8 +42,7 @@ ends when:
 After a crash or a power cut, your settings come back the next time TrayPulse
 Toolkit starts. The setup's uninstaller puts them back too. The Microsoft Store
 version cannot, and neither can deleting a portable copy: turn Keep monitor on off
-first. Closing the lid, the power button and Start → Sleep work as always. On a PC
-without a battery, the menu leaves it out.
+first. Closing the lid, the power button and Start → Sleep work as always.
 
 ## Turn off monitor
 
