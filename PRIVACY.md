@@ -2,10 +2,12 @@
 
 TrayPulse Toolkit collects no personal information and no other data.
 
-- It reads only your PC's total CPU and memory usage, to draw its two tray
-  icons. Nothing it reads is kept.
-- It saves one setting in the Windows registry: which CPU core types the CPU
-  icon counts. That setting stays on your PC.
+- It reads your PC's total CPU and memory usage, to draw its tray icons, and
+  its battery state and power settings, for Keep monitor on and Turn off
+  monitor.
+- It saves two things in the Windows registry: which CPU core types the CPU
+  icon counts, and, while Keep monitor on or Turn off monitor has changed them,
+  your original screen and sleep times, to put them back. Both stay on your PC.
 - It never connects to the internet and sends nothing to anyone, the developer
   included.
 - It has no account, no ads, no analytics and no crash reporting.
@@ -16,4 +18,4 @@ portable exe.
 Questions: open an issue at
 <https://github.com/rahimalizada/traypulse-toolkit/issues>.
 
-Last updated: 2026-12-10.
+Last updated: 2026-12-13.
