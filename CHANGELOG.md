@@ -5,6 +5,13 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.11.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.10.0...v0.11.0) (2026-12-13)
+
+
+### Features
+
+* **app:** keep the monitor on while on battery, from the tray menu ([#13](https://github.com/rahimalizada/traypulse-toolkit/issues/13)) ([9c7c15d](https://github.com/rahimalizada/traypulse-toolkit/commit/9c7c15d85f470cc5c4e26cfeb8badce078f8975edfb06b2de808113d76ce16a0))
+
 ## [0.10.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.9.0...v0.10.0) (2026-12-11)
 
 
