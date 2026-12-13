@@ -5,6 +5,19 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.12.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.11.0...v0.12.0) (2026-12-13)
+
+
+### Features
+
+* **app:** cancel the monitor countdown on click ([#15](https://github.com/rahimalizada/traypulse-toolkit/issues/15)) ([ab2e3d8](https://github.com/rahimalizada/traypulse-toolkit/commit/ab2e3d85dbc1cd60662af20d86de8e85563c765b3334c320c292838a68cf55f5))
+* **app:** keep the monitor on for 1 hour when plugged in ([#17](https://github.com/rahimalizada/traypulse-toolkit/issues/17)) ([33d6b85](https://github.com/rahimalizada/traypulse-toolkit/commit/33d6b85d0c9b43a62181454a20e84516949747e49affc158ed3f7847d53329bc))
+* **app:** no notification when you turn Keep monitor on on or off ([#19](https://github.com/rahimalizada/traypulse-toolkit/issues/19)) ([7af2dac](https://github.com/rahimalizada/traypulse-toolkit/commit/7af2dacb6eb698f167426fb215065bbfe07cd3273ee719f929f2d2589e1b131a))
+* **app:** show a cup badge while the monitor is kept on ([#18](https://github.com/rahimalizada/traypulse-toolkit/issues/18)) ([d820283](https://github.com/rahimalizada/traypulse-toolkit/commit/d820283d8b3a1359f0074622f40995ddedc64e20a19510842106d211d021ae84))
+* **app:** show only the badge while the monitor is kept on ([#20](https://github.com/rahimalizada/traypulse-toolkit/issues/20)) ([08baa75](https://github.com/rahimalizada/traypulse-toolkit/commit/08baa750030a08111ddc36dc845fae474e148dc50d7d3657b0c4e5fcfbde8a22))
+* **app:** show the minutes left in the Keep monitor on badge ([#22](https://github.com/rahimalizada/traypulse-toolkit/issues/22)) ([0841564](https://github.com/rahimalizada/traypulse-toolkit/commit/08415642502aafb6b9f2f5f6583f6c9c56705edf9cf52e9df5f5fdab4403df12))
+* **app:** stop Keep monitor on from a button in its badge ([#21](https://github.com/rahimalizada/traypulse-toolkit/issues/21)) ([31582a7](https://github.com/rahimalizada/traypulse-toolkit/commit/31582a70eb1ae587082417dd6db83acedc28e37d35b25f5255e356aae229091d))
+
 ## [0.11.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.10.0...v0.11.0) (2026-12-13)
 
 
