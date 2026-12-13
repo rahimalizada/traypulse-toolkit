@@ -30,8 +30,8 @@ ends. Timeouts that are already longer, or "never", stay as they are.
 
 Turned on while plugged in, it stays on when you unplug. While it is on, a small dim
 badge with a blue cup shows above the taskbar on the main display, also over most
-full-screen apps. Hover it to see the limit; left-click it → **Stop keeping monitor
-on**. It also ends when:
+full-screen apps. Hover it to see the limit and the **Stop** button. It also ends
+when:
 
 - you plug in. Turn it on again for the 1 hour;
 - the battery is at 20% or less while unplugged;

@@ -27,9 +27,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
   CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, DrawTextW,
-  GdiFlush, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY,
-  BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_SINGLELINE,
-  DT_VCENTER, TRANSPARENT,
+  GdiFlush, PtInRect, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
+  ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT,
+  DT_CENTER, DT_SINGLELINE, DT_VCENTER, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{
@@ -67,7 +67,7 @@ const CPU_GUID: GUID = GUID::from_u128(0x5ab7fc9d_67d1_4694_8694_cc4c06926d7c);
 // The window class; the installer and Turn off monitor find the tray app by it.
 const TRAY_CLASS: &str = "TrayPulseToolkit";
 const WM_TRAY: u32 = WM_APP + 1;
-// Clicks on Keep monitor on's badge.
+// Keep monitor on's badge: a left click on its Stop button, or a right click.
 const WM_BADGE: u32 = WM_APP + 2;
 // Turn off monitor asks to end Keep monitor on; the answer is 1 once nothing is
 // left to restore.
@@ -128,10 +128,17 @@ const BADGE_SIZE: i32 = 34;
 const BADGE_MARGIN: i32 = 12;
 const BADGE_CUP_SIZE: i32 = 18;
 const BADGE_TEXT_SIZE: i32 = 12;
-const BADGE_COLOR: [u8; 4] = [65, 68, 68, 255];
-const BADGE_TEXT_COLOR: u32 = 0x00E8EFF1; // 0x00BBGGRR
-                                          // How opaque the badge is, out of 255. Dim at rest: it can stay for hours, and a
-                                          // fixed bright spot wears an OLED display.
+const BADGE_STOP_HEIGHT: i32 = 24;
+const BADGE_STOP_PADDING: i32 = 13;
+const BADGE_GAP: i32 = 10;
+const BADGE_COLOR: [u8; 4] = [32, 32, 32, 255];
+const BADGE_STOP_COLOR: [u8; 4] = [235, 99, 37, 255];
+const BADGE_STOP_HOVER_COLOR: [u8; 4] = [216, 78, 29, 255];
+// Text colours as 0x00BBGGRR.
+const BADGE_TEXT_COLOR: u32 = 0x00E8EFF1;
+const BADGE_STOP_TEXT_COLOR: u32 = 0x00FFFFFF;
+// How opaque the badge is, out of 255. Dim at rest: it can stay for hours, and a
+// fixed bright spot wears an OLED display.
 const BADGE_ALPHA: u8 = 150;
 // In windows-sys this one constant needs the whole Win32_UI_Controls feature.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -151,6 +158,9 @@ thread_local! {
   static KEEP_ON: Cell<Option<KeepOn>> = const { Cell::new(None) };
   static BADGE: Cell<HWND> = const { Cell::new(null_mut()) };
   static BADGE_HOVERED: Cell<bool> = const { Cell::new(false) };
+  // The badge's Stop button in its window; empty while the badge is closed.
+  static BADGE_STOP: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) };
+  static BADGE_STOP_HOVERED: Cell<bool> = const { Cell::new(false) };
   static POWER_NOTIFICATIONS: Cell<[HPOWERNOTIFY; 3]> = const { Cell::new([0; 3]) };
 }
 
@@ -513,9 +523,10 @@ fn show_badge(owner: HWND) {
       lpszClassName: class.as_ptr(),
       ..zeroed()
     };
-    RegisterClassW(&window_class); // fails after the first time: it is still there
-                                   // This process is not DPI-aware, and Windows would stretch the badge into a
-                                   // blur. A window keeps the awareness of the thread that creates it.
+    // Fails after the first time: the class is still there.
+    RegisterClassW(&window_class);
+    // This process is not DPI-aware, and Windows would stretch the badge into a
+    // blur. A window keeps the awareness of the thread that creates it.
     let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let badge = CreateWindowExW(
       WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -534,6 +545,7 @@ fn show_badge(owner: HWND) {
     SetThreadDpiAwarenessContext(before);
     BADGE.set(badge);
     BADGE_HOVERED.set(false);
+    BADGE_STOP_HOVERED.set(false);
     draw_badge();
     ShowWindow(badge, SW_SHOWNOACTIVATE);
   }
@@ -548,8 +560,16 @@ fn pill_cover(x: i32, y: i32, width: i32, height: i32) -> f32 {
   (radius - distance + 0.5).clamp(0.0, 1.0)
 }
 
+/// `over` on top of `under`, as opaque as `share` out of 255.
+fn blend(under: [u8; 4], over: [u8; 4], share: u8) -> [u8; 4] {
+  let share = u32::from(share);
+  std::array::from_fn(|c| {
+    ((u32::from(over[c]) * share + u32::from(under[c]) * (255 - share)) / 255) as u8
+  })
+}
+
 /// Draws and places the badge: the cup, and while the mouse is over it, the limit
-/// to its left.
+/// and a Stop button to its left.
 fn draw_badge() {
   let (badge, Some(keep_on)) = (BADGE.get(), KEEP_ON.get()) else {
     return;
@@ -582,26 +602,40 @@ fn draw_badge() {
       "Off after 30 min idle"
     });
 
-    let height = s(BADGE_SIZE);
-    let mut width = height;
-    let mut text_area: RECT = zeroed();
-    if hovered {
+    let stop_text = wide("Stop");
+    let text_width = |text: &[u16]| {
+      let mut area: RECT = zeroed();
       DrawTextW(
         dc,
         text.as_ptr(),
         -1,
-        &mut text_area,
+        &mut area,
         DT_CALCRECT | DT_SINGLELINE,
       );
-      let left = height / 2;
-      width += left + text_area.right;
-      text_area = RECT {
-        left,
-        top: 0,
-        right: left + text_area.right,
-        bottom: height,
-      };
+      area.right
+    };
+
+    let height = s(BADGE_SIZE);
+    let cup = s(BADGE_CUP_SIZE);
+    let mut width = height;
+    let mut text_area: RECT = zeroed();
+    let mut stop: RECT = zeroed();
+    if hovered {
+      text_area.left = height / 2;
+      text_area.right = text_area.left + text_width(&text);
+      text_area.bottom = height;
+      stop.left = text_area.right + s(BADGE_GAP);
+      stop.right = stop.left + text_width(&stop_text) + 2 * s(BADGE_STOP_PADDING);
+      stop.top = (height - s(BADGE_STOP_HEIGHT)) / 2;
+      stop.bottom = stop.top + s(BADGE_STOP_HEIGHT);
+      width = stop.right + s(BADGE_GAP) + (height + cup) / 2;
     }
+    BADGE_STOP.set(stop);
+    let stop_color = if BADGE_STOP_HOVERED.get() {
+      BADGE_STOP_HOVER_COLOR
+    } else {
+      BADGE_STOP_COLOR
+    };
 
     let mut info: BITMAPINFO = zeroed();
     info.bmiHeader = BITMAPINFOHEADER {
@@ -621,7 +655,6 @@ fn draw_badge() {
       let at = |i: usize| (i as i32 % width, i as i32 / width);
 
       // The cup sits in the right-hand end, so it stays put when the text opens.
-      let cup = s(BADGE_CUP_SIZE);
       let (cup_left, cup_top) = (width - (height + cup) / 2, (height - cup) / 2);
       let unit = 16.0 / cup as f32;
       for (i, pixel) in pixels.iter_mut().enumerate() {
@@ -629,10 +662,12 @@ fn draw_badge() {
         let blue = smooth_pixel((x - cup_left) as f32, (y - cup_top) as f32, |px, py| {
           in_cup((px + 0.5) * unit, (py + 0.5) * unit).then_some(BLUE)
         });
-        let share = blue.map_or(0, |color| u32::from(color[3]));
-        *pixel = std::array::from_fn(|c| {
-          ((u32::from(BLUE[c]) * share + u32::from(BADGE_COLOR[c]) * (255 - share)) / 255) as u8
-        });
+        *pixel = blend(BADGE_COLOR, BLUE, blue.map_or(0, |color| color[3]));
+        if PtInRect(&stop, POINT { x, y }) != 0 {
+          let (stop_width, stop_height) = (stop.right - stop.left, stop.bottom - stop.top);
+          let cover = pill_cover(x - stop.left, y - stop.top, stop_width, stop_height);
+          *pixel = blend(*pixel, stop_color, (cover * 255.0).round() as u8);
+        }
       }
       if hovered {
         SetBkMode(dc, TRANSPARENT as _);
@@ -643,6 +678,14 @@ fn draw_badge() {
           -1,
           &mut text_area,
           DT_SINGLELINE | DT_VCENTER,
+        );
+        SetTextColor(dc, BADGE_STOP_TEXT_COLOR);
+        DrawTextW(
+          dc,
+          stop_text.as_ptr(),
+          -1,
+          &mut stop,
+          DT_SINGLELINE | DT_VCENTER | DT_CENTER,
         );
         GdiFlush(); // the text has to be in the pixels before they are read
       }
@@ -666,7 +709,7 @@ fn draw_badge() {
         cx: width,
         cy: height,
       };
-      let blend = BLENDFUNCTION {
+      let blending = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
         BlendFlags: 0,
         SourceConstantAlpha: if hovered { 255 } else { BADGE_ALPHA },
@@ -680,7 +723,7 @@ fn draw_badge() {
         dc,
         &POINT { x: 0, y: 0 },
         0,
-        &blend,
+        &blending,
         ULW_ALPHA,
       );
       SelectObject(dc, old_bitmap);
@@ -699,8 +742,17 @@ unsafe extern "system" fn badge_proc(
   wparam: WPARAM,
   lparam: LPARAM,
 ) -> LRESULT {
+  let over_stop = || {
+    let point = POINT {
+      x: i32::from(lparam as i16),
+      y: i32::from((lparam >> 16) as i16),
+    };
+    PtInRect(&BADGE_STOP.get(), point) != 0
+  };
   match msg {
     WM_MOUSEMOVE => {
+      let over = over_stop();
+      let mut changed = BADGE_STOP_HOVERED.replace(over) != over;
       if !BADGE_HOVERED.replace(true) {
         let mut track = TRACKMOUSEEVENT {
           cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -709,14 +761,20 @@ unsafe extern "system" fn badge_proc(
           dwHoverTime: 0,
         };
         TrackMouseEvent(&mut track);
+        changed = true;
+      }
+      if changed {
         draw_badge();
       }
     }
     WM_MOUSELEAVE => {
       BADGE_HOVERED.set(false);
+      BADGE_STOP_HOVERED.set(false);
       draw_badge();
     }
-    // Posted, so the menus open outside this window's DPI awareness, and may close it.
+    // Posted, so the menu opens outside this window's DPI awareness, and both may
+    // close this window.
+    WM_LBUTTONUP if !over_stop() => {}
     WM_LBUTTONUP | WM_RBUTTONUP => {
       PostMessageW(GetWindow(badge, GW_OWNER), WM_BADGE, 0, msg as LPARAM);
     }
@@ -910,18 +968,6 @@ fn show_menu(hwnd: HWND) {
   }
 }
 
-/// The small menu of Keep monitor on's badge.
-fn show_keep_on_menu(hwnd: HWND) {
-  unsafe {
-    let menu = CreatePopupMenu();
-    let label = wide("Stop keeping monitor on");
-    AppendMenuW(menu, MF_STRING, KEEP_ON_CMD, label.as_ptr());
-    if pick(hwnd, menu) == KEEP_ON_CMD {
-      end_keep_on(hwnd);
-    }
-  }
-}
-
 /// Shows `menu` at the cursor, destroys it, and returns the chosen command, or 0.
 unsafe fn pick(hwnd: HWND, menu: HMENU) -> usize {
   let mut point: POINT = zeroed();
@@ -1011,7 +1057,9 @@ unsafe extern "system" fn window_proc(
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_RBUTTONUP => show_menu(hwnd),
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_LBUTTONUP => open_task_manager(hwnd),
     WM_BADGE if lparam as u32 == WM_RBUTTONUP => show_menu(hwnd),
-    WM_BADGE if lparam as u32 == WM_LBUTTONUP => show_keep_on_menu(hwnd),
+    WM_BADGE if lparam as u32 == WM_LBUTTONUP => {
+      end_keep_on(hwnd);
+    }
     WM_POWERBROADCAST => {
       check_power(hwnd);
       return 1;
@@ -1111,6 +1159,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn blend_goes_from_the_lower_colour_to_the_upper_one() {
+    assert_eq!(blend(BADGE_COLOR, BLUE, 0), BADGE_COLOR);
+    assert_eq!(blend(BADGE_COLOR, BLUE, 255), BLUE);
+    assert_eq!(blend([0; 4], [255; 4], 100), [100; 4]);
+  }
 
   #[test]
   fn pill_cover_is_full_inside_and_none_in_the_corners() {
