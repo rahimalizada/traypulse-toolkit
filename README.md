@@ -29,10 +29,12 @@ plan's two battery timeouts and puts yours back when it ends. Settings for
 plugged in, and timeouts already longer than 30 minutes, stay as they are.
 
 You can turn it on before you unplug. While it is on, a blue cup icon shows in the
-tray: left-click it → **Stop keeping monitor on**. It also ends when:
+tray: left-click it → **Stop keeping monitor on**. A Windows notification tells you
+when it turns on and off; quitting and Turn off monitor end it without one. It also
+ends when:
 
 - you plug in;
-- the battery is at 20% or less while unplugged (a notification tells you);
+- the battery is at 20% or less while unplugged;
 - Turn off monitor turns the displays off;
 - you switch to another power plan;
 - TrayPulse Toolkit quits. It is always off after a start.

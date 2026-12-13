@@ -523,6 +523,12 @@ fn start_keep_on(hwnd: HWND) {
     RegisterPowerSettingNotification(hwnd, &event, DEVICE_NOTIFY_WINDOW_HANDLE)
   }));
   show_keep_on(hwnd, NIM_ADD, plugged_in);
+  let text = if plugged_in {
+    "It starts when you unplug: the screen then stays on until 30 minutes without input."
+  } else {
+    "The screen stays on until 30 minutes without input."
+  };
+  notify(hwnd, "Keep monitor on is on", text);
 }
 
 /// Ends Keep monitor on, if it is on, and puts the user's settings back. False
@@ -547,31 +553,32 @@ fn end_keep_on(hwnd: HWND) -> bool {
   restored
 }
 
+/// Ends Keep monitor on and says so, after `reason`: a sentence, or nothing when the
+/// user just chose it. Quitting, shutdown and Turn off monitor end it silently.
+fn end_keep_on_and_tell(hwnd: HWND, reason: &str) {
+  if KEEP_ON.get().is_some() && end_keep_on(hwnd) {
+    let text = format!("{reason}Your normal screen and sleep times are back.");
+    notify(hwnd, "Keep monitor on is off", &text);
+  }
+}
+
 /// Ends Keep monitor on when the power source, battery or plan asks for it.
 fn check_power(hwnd: HWND) {
   let Some(keep_on) = KEEP_ON.get() else {
     return;
   };
   if power::active_plan().is_some_and(|plan| plan != keep_on.plan) {
-    end_keep_on(hwnd);
+    end_keep_on_and_tell(hwnd, "You switched to another power plan. ");
     return;
   }
   let supply = power::Supply::read();
   match power::end_reason(keep_on.plugged_in, &supply) {
-    Some(power::End::Charger) => {
-      end_keep_on(hwnd);
-    }
+    Some(power::End::Charger) => end_keep_on_and_tell(hwnd, "You plugged in. "),
     Some(power::End::LowBattery) => {
       // Without this the screen could go off at once: the idle time may already
       // be past the user's own timeout.
       power::restart_idle_time();
-      if end_keep_on(hwnd) {
-        notify(
-          hwnd,
-          "Keep monitor on ended",
-          "Battery is at 20% or less. Your normal screen and sleep times are back.",
-        );
-      }
+      end_keep_on_and_tell(hwnd, "Battery is at 20% or less. ");
     }
     None => {
       let plugged_in = supply.plugged_in.unwrap_or(keep_on.plugged_in);
@@ -666,9 +673,7 @@ fn show_menu(hwnd: HWND) {
       }
       TURN_OFF_CMD => start_turn_off_monitor(""),
       // What the menu showed, even if the state changed while it was open.
-      KEEP_ON_CMD if keeps_on => {
-        end_keep_on(hwnd);
-      }
+      KEEP_ON_CMD if keeps_on => end_keep_on_and_tell(hwnd, ""),
       KEEP_ON_CMD => start_keep_on(hwnd),
       command if (CORES_CMD..CORES_CMD + CORE_LABELS.len()).contains(&command) => {
         toggle_cores(command - CORES_CMD);
@@ -685,7 +690,7 @@ fn show_keep_on_menu(hwnd: HWND) {
     let label = wide("Stop keeping monitor on");
     AppendMenuW(menu, MF_STRING, KEEP_ON_CMD, label.as_ptr());
     if pick(hwnd, menu) == KEEP_ON_CMD {
-      end_keep_on(hwnd);
+      end_keep_on_and_tell(hwnd, "");
     }
   }
 }
