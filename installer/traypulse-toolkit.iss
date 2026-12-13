@@ -99,7 +99,15 @@ begin
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  ResultCode: Integer;
 begin
   StopTrayPulse;
+  { After a crash the user's power settings are still saved in the key the uninstaller
+    deletes: put them back first. }
+  if Exec(ExpandConstant('{app}\traypulse-toolkit.exe'), '--restore-settings', '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode) and (ResultCode <> 0) and not UninstallSilent then
+    MsgBox('TrayPulse Toolkit could not put your screen and sleep times back. ' +
+      'Check them in Windows Settings, under Power.', mbInformation, MB_OK);
   Result := True;
 end;

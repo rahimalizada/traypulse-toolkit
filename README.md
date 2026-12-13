@@ -1,8 +1,8 @@
 # TrayPulse Toolkit
 
 Memory and CPU usage as two small icons in the Windows taskbar tray.
-Hover an icon to see the percentage. That is all it does, and it does it on
-under 1.5 MB of memory.
+Hover an icon to see the percentage. It can also turn the monitor off, or keep it
+on while you work on battery, all on about 1.5 MB of memory.
 
 ![TrayPulse Toolkit's memory and CPU icons in the Windows tray](assets/store/screenshot-1.png)
 
@@ -15,9 +15,35 @@ under 1.5 MB of memory.
 - **Tooltip**: `Memory 61%` or `CPU 23%`.
 - **Left-click**: opens Task Manager, or brings it to the front if it is
   already open, hidden or minimized.
-- **Right-click**: Turn off monitor (below) and Quit TrayPulse Toolkit. On CPUs
+- **Right-click**: Keep monitor on, Turn off monitor (both below) and Quit
+  TrayPulse Toolkit. On CPUs
   with more than one core type (performance, efficiency, low-power efficiency),
   also choose which types the CPU icon counts.
+
+## Keep monitor on
+
+For a laptop you unplug and carry along while work goes on. Right-click a tray
+icon → **Keep monitor on**. On battery, the screen then goes off, and the PC to
+sleep, only after 30 minutes without mouse or keyboard input. It raises the power
+plan's two battery timeouts and puts yours back when it ends. Settings for
+plugged in, and timeouts already longer than 30 minutes, stay as they are.
+
+You can turn it on before you unplug. While it is on, a blue cup icon shows in the
+tray: left-click it → **Stop keeping monitor on**. A Windows notification tells you
+when it turns on and off; quitting and Turn off monitor end it without one. It also
+ends when:
+
+- you plug in;
+- the battery is at 20% or less while unplugged;
+- Turn off monitor turns the displays off;
+- you switch to another power plan;
+- TrayPulse Toolkit quits. It is always off after a start.
+
+After a crash or a power cut, your settings come back the next time TrayPulse
+Toolkit starts. The setup's uninstaller puts them back too. The Microsoft Store
+version cannot, and neither can deleting a portable copy: turn Keep monitor on off
+first. Closing the lid, the power button and Start → Sleep work as always. On a PC
+without a battery, the menu leaves it out.
 
 ## Turn off monitor
 
@@ -28,7 +54,8 @@ or press a key to turn them back on. Only the displays go off: the PC keeps
 running, also on laptops with Modern Standby, where turning the displays off
 directly would put them to sleep. For that, TrayPulse Toolkit sets the power
 plan's "turn off the screen" timeout to 1 second until the displays are off,
-then puts yours back. A video that keeps the screen on stops it.
+then puts yours back. A video that keeps the screen on stops it. If Keep monitor
+on is on, it ends when the countdown does; Esc leaves it on.
 
 - **Enter**: turn them off now.
 - **Esc**: cancel.
@@ -249,21 +276,24 @@ explorer shell:startup
 ## Tray order
 
 Windows 11 decides where tray icons sit, and new icons start in the hidden
-area behind the `^` arrow. Drag both icons onto the taskbar in the order you
-want, once. Each icon has a fixed GUID, so Windows treats it as the same icon
-on every start and keeps your order.
+area behind the `^` arrow. Drag the icons onto the taskbar in the order you
+want, once. The Keep monitor on icon goes onto the taskbar by itself; drag it
+behind the arrow and it stays there. The Microsoft Store version may not be able to
+do that: drag the icon out while it shows. Each icon has a fixed GUID, so Windows
+treats it as the same icon on every start and keeps your order.
 
 Windows ties those GUIDs to the path of the exe it first saw them from. If you
 move `traypulse-toolkit.exe` afterwards, its icons may stop appearing. Move it back,
-or change `MEM_GUID` and `CPU_GUID` in [src/main.rs](src/main.rs) and rebuild.
+or change `MEM_GUID`, `CPU_GUID` and `KEEP_ON_GUID` in
+[src/main.rs](src/main.rs) and rebuild.
 
 ## Privacy
 
-TrayPulse Toolkit collects no data. It reads your PC's total CPU and memory usage to
-draw its icons, keeps nothing, writes no files and never connects to the
-internet. This applies to every version: the installer, the portable exe and
-TrayPulse Toolkit from the Microsoft Store. The full policy is in
-[PRIVACY.md](PRIVACY.md).
+TrayPulse Toolkit collects no data. It reads your PC's total CPU and memory usage,
+its battery state and its power settings, saves only its own settings on your PC,
+writes no files and never connects to the internet. This applies to every version:
+the installer, the portable exe and TrayPulse Toolkit from the Microsoft Store. The
+full policy is in [PRIVACY.md](PRIVACY.md).
 
 ## Contributing
 

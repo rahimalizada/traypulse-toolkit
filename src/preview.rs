@@ -26,8 +26,8 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::{
-  level_color, tray_size, wide, Gauge, Levels, AMBER, CPU, DARK_RED, GREEN, LIME, MEM, ORANGE, RED,
-  TEAL, YELLOW,
+  cup_icon, level_color, tray_size, wide, Gauge, Levels, AMBER, CPU, DARK_RED, GREEN, LIME, MEM,
+  ORANGE, RED, TEAL, YELLOW,
 };
 
 const MARGIN: i32 = 16;
@@ -182,6 +182,28 @@ unsafe fn gallery(hdc: HDC, light: HBRUSH, dark: HBRUSH) {
   SetTextColor(hdc, 0);
 }
 
+/// The Keep monitor on icon on both backgrounds, beside the scale block's title.
+unsafe fn keep_on(hdc: HDC, light: HBRUSH, dark: HBRUSH) {
+  let size = tray_size() as i32;
+  let top = scale_top(size) - 6;
+  let left = MARGIN + 340;
+  SetTextColor(hdc, 0);
+  text(hdc, left, top + 6, "Keep monitor on");
+  for (i, brush) in [light, dark].into_iter().enumerate() {
+    let x = left + 110 + i as i32 * (size + 12);
+    let panel = RECT {
+      left: x,
+      top,
+      right: x + size + 8,
+      bottom: top + size + 4,
+    };
+    FillRect(hdc, &panel, brush);
+    let icon = cup_icon();
+    draw_icon(hdc, x + 4, top + 2, icon, size);
+    DestroyIcon(icon);
+  }
+}
+
 /// Both icons at fixed percentages, to see how the low end fills.
 unsafe fn scale(hdc: HDC, light: HBRUSH, dark: HBRUSH) {
   let size = tray_size() as i32;
@@ -266,6 +288,7 @@ unsafe fn paint(hwnd: HWND) {
   let dark = CreateSolidBrush(DARK);
   let light = CreateSolidBrush(LIGHT);
   gallery(hdc, light, dark);
+  keep_on(hdc, light, dark);
   scale(hdc, light, dark);
   let percent = PERCENT.get();
   let size = tray_size() as i32;

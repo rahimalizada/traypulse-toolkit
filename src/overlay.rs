@@ -6,11 +6,11 @@
 // app's process never loads them.
 
 use std::cell::Cell;
-use std::mem::{size_of, size_of_val, zeroed};
+use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{LocalFree, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
   BeginPaint, CreateFontIndirectW, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
   GetStockObject, InvalidateRect, MonitorFromPoint, SelectObject, SetBkMode, SetTextColor,
@@ -18,21 +18,15 @@ use windows_sys::Win32::Graphics::Gdi::{
   PAINTSTRUCT, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Power::{
-  PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex, PowerSetActiveScheme,
-  PowerWriteACValueIndex, PowerWriteDCValueIndex, RegisterPowerSettingNotification,
-  POWERBROADCAST_SETTING,
-};
-use windows_sys::Win32::System::Registry::{
-  RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_BINARY,
-  RRF_RT_REG_BINARY,
-};
+use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows_sys::Win32::UI::HiDpi::{
   GetDpiForMonitor, SetProcessDpiAwarenessContext, SystemParametersInfoForDpi,
   DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::{power, wide};
 
 pub const DEFAULT_SECONDS: u32 = 10;
 const TICK_TIMER: usize = 1;
@@ -43,12 +37,10 @@ const OFF_DELAY_MS: u32 = 500;
 // Gives up when the displays stay on, for example while a video plays.
 const GIVE_UP_TIMER: usize = 3;
 const GIVE_UP_MS: u32 = 5000;
-// "Turn off the screen after" in the power plan, and the displays' on/off state.
-const VIDEO_SUBGROUP: GUID = GUID::from_u128(0x7516b95f_f776_4464_8c53_06167f40cc99);
-const VIDEO_TIMEOUT: GUID = GUID::from_u128(0x3c0bc021_c8a8_4e07_a973_6b14cbcb2b7e);
+// How long the tray app may take to end Keep monitor on.
+const END_KEEP_ON_MS: u32 = 2000;
+// The displays' on/off state.
 const DISPLAY_STATE: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
-// The user's screen timeouts while ours is set, so a crash cannot lose them.
-const SAVED_TIMEOUTS_VALUE: &str = "SavedScreenTimeouts";
 // How opaque the black overlay is, out of 255.
 const OVERLAY_ALPHA: u8 = 217;
 // Text sizes and bands in pixels at 96 DPI, scaled for the cursor's monitor.
@@ -68,10 +60,6 @@ thread_local! {
   static FONTS: Cell<[HFONT; 3]> = const { Cell::new([null_mut(); 3]) };
 }
 
-fn wide(text: &str) -> Vec<u16> {
-  text.encode_utf16().chain(Some(0)).collect()
-}
-
 fn scale(value: i32, dpi: u32) -> i32 {
   value * dpi as i32 / 96
 }
@@ -79,7 +67,7 @@ fn scale(value: i32, dpi: u32) -> i32 {
 /// Shows the overlay and runs it until it closes.
 pub fn run(seconds: u32) {
   SECONDS_LEFT.set(seconds);
-  restore_screen_timeouts();
+  power::restore_screen_timeouts();
 
   unsafe {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -232,78 +220,38 @@ unsafe fn turn_off(hwnd: HWND) {
 /// Standby laptops treat it like the power button and go to sleep; displays
 /// turned off by the timeout leave the system running.
 unsafe fn start_screen_off(hwnd: HWND) {
-  let Some(saved) = read_screen_timeouts() else {
+  if !end_keep_monitor_on() {
     DestroyWindow(hwnd);
     return;
-  };
-  RegSetKeyValueW(
-    HKEY_CURRENT_USER,
-    wide(crate::SETTINGS_KEY).as_ptr(),
-    wide(SAVED_TIMEOUTS_VALUE).as_ptr(),
-    REG_BINARY,
-    saved.as_ptr().cast(),
-    size_of_val(&saved) as u32,
-  );
+  }
   // Windows drops the registration when the process ends.
   RegisterPowerSettingNotification(hwnd, &DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
-  write_screen_timeouts([1, 1]);
+  if !power::shorten_screen_timeouts() {
+    DestroyWindow(hwnd); // puts back what was already changed
+    return;
+  }
   SetTimer(hwnd, GIVE_UP_TIMER, GIVE_UP_MS, None);
 }
 
-/// Puts back the screen timeouts start_screen_off saved, if any. Also runs at
-/// start, in case a run ended before it could.
-pub fn restore_screen_timeouts() {
-  let key = wide(crate::SETTINGS_KEY);
-  let value = wide(SAVED_TIMEOUTS_VALUE);
-  let mut saved = [0u32; 2];
-  let mut len = size_of_val(&saved) as u32;
-  unsafe {
-    let status = RegGetValueW(
-      HKEY_CURRENT_USER,
-      key.as_ptr(),
-      value.as_ptr(),
-      RRF_RT_REG_BINARY,
-      null_mut(),
-      saved.as_mut_ptr().cast(),
-      &mut len,
-    );
-    if status == 0 && len == size_of_val(&saved) as u32 {
-      write_screen_timeouts(saved);
-      RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr());
-    }
+/// Keep monitor on changes the same screen timeout, so it has to be over before
+/// this process saves and changes it. Asks the tray app to end it; without a tray
+/// app, puts back what a crashed one left. False when that did not work.
+unsafe fn end_keep_monitor_on() -> bool {
+  let tray = FindWindowW(wide(crate::TRAY_CLASS).as_ptr(), null());
+  if tray.is_null() {
+    return power::restore_saved();
   }
-}
-
-/// Runs `action` with the active power plan's GUID.
-unsafe fn with_active_scheme<T>(action: impl FnOnce(*const GUID) -> T) -> Option<T> {
-  let mut scheme = null_mut();
-  if PowerGetActiveScheme(null_mut(), &mut scheme) != 0 {
-    return None;
-  }
-  let result = action(scheme);
-  LocalFree(scheme.cast());
-  Some(result)
-}
-
-/// The active plan's screen timeouts in seconds: plugged in, on battery.
-unsafe fn read_screen_timeouts() -> Option<[u32; 2]> {
-  with_active_scheme(|scheme| {
-    let (mut ac, mut dc) = (0, 0);
-    let ok = PowerReadACValueIndex(null_mut(), scheme, &VIDEO_SUBGROUP, &VIDEO_TIMEOUT, &mut ac)
-      == 0
-      && PowerReadDCValueIndex(null_mut(), scheme, &VIDEO_SUBGROUP, &VIDEO_TIMEOUT, &mut dc) == 0;
-    ok.then_some([ac, dc])
-  })
-  .flatten()
-}
-
-unsafe fn write_screen_timeouts([ac, dc]: [u32; 2]) {
-  with_active_scheme(|scheme| {
-    PowerWriteACValueIndex(null_mut(), scheme, &VIDEO_SUBGROUP, &VIDEO_TIMEOUT, ac);
-    PowerWriteDCValueIndex(null_mut(), scheme, &VIDEO_SUBGROUP, &VIDEO_TIMEOUT, dc);
-    // Applies the new values.
-    PowerSetActiveScheme(null_mut(), scheme);
-  });
+  let mut ended = 0;
+  let answered = SendMessageTimeoutW(
+    tray,
+    crate::WM_END_KEEP_ON,
+    0,
+    0,
+    SMTO_ABORTIFHUNG,
+    END_KEEP_ON_MS,
+    &mut ended,
+  );
+  answered != 0 && ended == 1
 }
 
 unsafe extern "system" fn window_proc(
@@ -355,7 +303,7 @@ unsafe extern "system" fn window_proc(
     // WM_PAINT fills the background itself, so the number does not flicker.
     WM_ERASEBKGND => 1,
     WM_DESTROY => {
-      restore_screen_timeouts();
+      power::restore_screen_timeouts();
       for font in FONTS.replace([null_mut(); 3]) {
         DeleteObject(font);
       }

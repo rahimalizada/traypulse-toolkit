@@ -5,9 +5,16 @@ Read [README.md](README.md) first for what the app does.
 
 ## The project
 
-- One small Windows tray app: memory and CPU usage as two tray icons.
-- One source file for the app, [src/main.rs](src/main.rs). Keep it that way
-  until it clearly stops being readable.
+- One small Windows tray app: memory and CPU usage as two tray icons, and a third
+  while Keep monitor on is on.
+- Three source files for the app. Add another only when one clearly stops being
+  readable:
+  - [src/main.rs](src/main.rs): the tray app, its icons, menus and messages.
+  - [src/overlay.rs](src/overlay.rs): the Turn off monitor countdown window, which
+    runs in its own process.
+  - [src/power.rs](src/power.rs): every read and write of the power plan and of the
+    saved copies that restore it. Both others change the same screen timeout, so
+    the save and restore order lives here only.
 - [src/preview.rs](src/preview.rs) is a developer-only icon preview window,
   compiled only with `--features preview`. It reuses the drawing code and the
   `LEVELS` table from `main.rs`; when those change, check the preview still
@@ -32,8 +39,8 @@ Read [README.md](README.md) first for what the app does.
   only when its percentage changes.
 - **Free what you create.** Every `CreateIcon` has a `DestroyIcon`, every
   `CreatePopupMenu` a `DestroyMenu`.
-- **Keep the icon GUIDs** (`MEM_GUID`, `CPU_GUID`). Changing them resets the
-  tray order users have set.
+- **Keep the icon GUIDs** (`MEM_GUID`, `CPU_GUID`, `KEEP_ON_GUID`).
+  Changing them resets the tray order users have set.
 - Match the existing style: 2-space indent ([rustfmt.toml](rustfmt.toml)), short
   doc comments that say why.
 
@@ -59,7 +66,8 @@ cargo test
 
 - Unit tests sit at the end of the file they test, in a `#[cfg(test)] mod tests`
   block, and cover the logic that needs no Windows state: icon colour levels,
-  fill share, counted cores, DPI scaling. Code that calls Windows (tray, power
+  fill share, counted cores, DPI scaling, and when Keep monitor on changes a
+  timeout, puts it back and ends. Code that calls Windows (tray, power
   plan, shortcut) is checked by hand.
 
 The pre-commit hook in [.githooks/pre-commit](.githooks/pre-commit) runs both

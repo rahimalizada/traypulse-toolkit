@@ -1,13 +1,15 @@
 // TrayPulse Toolkit: two tray icons, memory and CPU, each a bar filled to the current
 // usage and coloured by its level. Hovering an icon shows the percentage.
-// Right-click → choose which core types the CPU icon counts, turn off the
-// monitor (in a second, short-lived process), or Quit.
+// Right-click → choose which core types the CPU icon counts, keep the monitor on
+// while on battery (a third icon shows it), turn off the monitor (in a second,
+// short-lived process), or Quit.
 // Plain Win32 calls only, so the binary stays small and idle cost stays near zero.
 #![windows_subsystem = "windows"]
 // The preview build replaces main, which leaves the tray loop unused.
 #![cfg_attr(feature = "preview", allow(dead_code, unused_imports))]
 
 mod overlay;
+mod power;
 #[cfg(feature = "preview")]
 mod preview;
 
@@ -20,11 +22,17 @@ use windows_sys::Wdk::System::SystemInformation::{
   NtQuerySystemInformation, SystemProcessorPerformanceInformation,
 };
 use windows_sys::Win32::Foundation::{
-  CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HWND, LPARAM, LRESULT, POINT, WPARAM,
+  CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME, HWND, LPARAM,
+  LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Power::{
+  RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
+};
 use windows_sys::Win32::System::Registry::{
-  RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD,
+  RegCloseKey, RegEnumKeyW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY_CURRENT_USER,
+  KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, RRF_RT_REG_DWORD,
+  RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::SystemInformation::{
   GetSystemCpuSetInformation, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_CPU_SET_INFORMATION,
@@ -37,8 +45,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
   RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{
-  ShellExecuteW, Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-  NIM_MODIFY, NOTIFYICONDATAW,
+  ShellExecuteW, Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD,
+  NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -47,19 +55,36 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 // the exe path it was first used from: a moved exe needs new GUIDs.
 const MEM_GUID: GUID = GUID::from_u128(0xdf24b351_e721_4e74_8f33_41f1a549000c);
 const CPU_GUID: GUID = GUID::from_u128(0x5ab7fc9d_67d1_4694_8694_cc4c06926d7c);
+const KEEP_ON_GUID: GUID = GUID::from_u128(0xf5568441_f32f_4f58_80ac_07e53768384f);
+// The window class; the installer and Turn off monitor find the tray app by it.
+const TRAY_CLASS: &str = "TrayPulseToolkit";
 const WM_TRAY: u32 = WM_APP + 1;
+// Clicks on the Keep monitor on icon.
+const WM_KEEP_ON_TRAY: u32 = WM_APP + 2;
+// Turn off monitor asks to end Keep monitor on; the answer is 1 once nothing is
+// left to restore.
+const WM_END_KEEP_ON: u32 = WM_APP + 3;
 const TIMER_ID: usize = 1;
 const REFRESH_MS: u32 = 250;
 const QUIT_CMD: usize = 1;
 const CORES_CMD: usize = 2; // plus the index in CORE_LABELS
 const TURN_OFF_CMD: usize = 100;
+const KEEP_ON_CMD: usize = 101;
 const TURN_OFF_FLAG: &str = "--turn-off-monitor";
+// Puts back any saved power settings and exits: for the uninstaller.
+const RESTORE_FLAG: &str = "--restore-settings";
 // Ctrl+Alt+Shift+M starts Turn off monitor from anywhere.
 const TURN_OFF_HOTKEY: i32 = 1;
 const CORE_LABELS: [&str; 3] = [
   "Performance cores",
   "Efficiency cores",
   "Low-power efficiency cores",
+];
+// What can end Keep monitor on: the charger, the battery level, the power plan.
+const POWER_EVENTS: [GUID; 3] = [
+  GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548), // GUID_ACDC_POWER_SOURCE
+  GUID::from_u128(0xa7ad8041_b45a_4cae_87a3_eecbb468a9e1), // GUID_BATTERY_PERCENTAGE_REMAINING
+  GUID::from_u128(0x31f9f286_5084_42fe_b720_2b0264993763), // GUID_ACTIVE_POWERSCHEME
 ];
 // The user's choice, in HKEY_CURRENT_USER: bit i set leaves core type i out.
 const SETTINGS_KEY: &str = "Software\\TrayPulse Toolkit";
@@ -88,6 +113,10 @@ const LEVELS: &[(u32, [u8; 4])] = &[
 ];
 // Below this percentage both icons stretch their fill, so low values stay visible.
 const STRETCH_BELOW: f32 = 25.0;
+// Keep monitor on's icon: on or off, so not one of the level colours.
+const BLUE: [u8; 4] = [246, 130, 59, 255];
+// `IsPromoted` of a tray icon that stays on the taskbar.
+static ALWAYS_SHOW: u32 = 1;
 const BORDER: [u8; 4] = [200, 200, 200, 255];
 const EMPTY: [u8; 4] = [40, 40, 40, 255];
 
@@ -101,6 +130,15 @@ thread_local! {
   static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
   // False when another app holds the shortcut: the menu then leaves it out.
   static HAS_HOTKEY: Cell<bool> = const { Cell::new(false) };
+  static KEEP_ON: Cell<Option<KeepOn>> = const { Cell::new(None) };
+  static POWER_NOTIFICATIONS: Cell<[HPOWERNOTIFY; 3]> = const { Cell::new([0; 3]) };
+}
+
+/// Keep monitor on while it is on.
+#[derive(Clone, Copy)]
+struct KeepOn {
+  plan: power::PlanId,
+  plugged_in: bool,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -334,9 +372,8 @@ fn bar_icon(percent: u32, levels: &Levels) -> HICON {
 }
 
 /// A pie: a circle filled clockwise from 12 o'clock to `fill_share`, coloured by its level.
-/// No outline. Each pixel averages a 4×4 grid of samples, so the edge and the wedge are smooth.
+/// No outline.
 fn pie_icon(percent: u32, levels: &Levels) -> HICON {
-  const GRID: usize = 4;
   let size = tray_size();
   let center = (size as f32 - 1.0) / 2.0;
   let radius = size as f32 / 2.0;
@@ -353,6 +390,28 @@ fn pie_icon(percent: u32, levels: &Levels) -> HICON {
       Some(EMPTY)
     }
   };
+  smooth_icon(size, sample)
+}
+
+/// A coffee cup seen from the side, for Keep monitor on.
+fn cup_icon() -> HICON {
+  let size = tray_size();
+  smooth_icon(size, |px, py| {
+    // The cup is drawn on a 16×16 grid, whatever the icon size.
+    let unit = 16.0 / size as f32;
+    let (x, y) = ((px + 0.5) * unit, (py + 0.5) * unit);
+    // The sides are straight, then round into the bottom.
+    let inset = ((y - 10.0).max(0.0) / 4.0).powi(2) * 3.0;
+    let body = (3.0..14.0).contains(&y) && (1.0 + inset..11.5 - inset).contains(&x);
+    let from_handle = ((x - 11.5).powi(2) + (y - 7.0).powi(2)).sqrt();
+    let handle = x >= 11.5 && (2.0..3.8).contains(&from_handle);
+    (body || handle).then_some(BLUE)
+  })
+}
+
+/// Builds an icon whose pixels each average a 4×4 grid of samples, so its edges are smooth.
+fn smooth_icon(size: usize, sample: impl Fn(f32, f32) -> Option<[u8; 4]>) -> HICON {
+  const GRID: usize = 4;
   make_icon(size, |x, y| {
     let (mut sum, mut inside) = ([0u32; 3], 0u32);
     for sy in 0..GRID {
@@ -409,11 +468,198 @@ fn show(hwnd: HWND, gauge: &Gauge, action: u32, percent: u32) {
   data.uCallbackMessage = WM_TRAY;
   data.hIcon = (gauge.draw)(percent, gauge.levels);
   let label = gauge.label;
-  let tip: Vec<u16> = format!("{label} {percent}%").encode_utf16().collect();
-  data.szTip[..tip.len()].copy_from_slice(&tip);
+  copy_text(&mut data.szTip, &format!("{label} {percent}%"));
   unsafe {
     Shell_NotifyIconW(action, &data);
     DestroyIcon(data.hIcon); // the shell keeps its own copy
+  }
+}
+
+/// Copies a text shorter than `field` into it; the rest stays zero.
+fn copy_text(field: &mut [u16], text: &str) {
+  for (to, from) in field.iter_mut().zip(text.encode_utf16()) {
+    *to = from;
+  }
+}
+
+fn show_keep_on(hwnd: HWND, action: u32, plugged_in: bool) {
+  let mut data = notify_data(hwnd, KEEP_ON_GUID);
+  data.uFlags |= NIF_ICON | NIF_TIP | NIF_MESSAGE;
+  data.uCallbackMessage = WM_KEEP_ON_TRAY;
+  data.hIcon = cup_icon();
+  let tip = if plugged_in {
+    "Keep monitor on: starts when you unplug"
+  } else {
+    "Monitor stays on: off after 30 min idle"
+  };
+  copy_text(&mut data.szTip, tip);
+  unsafe {
+    Shell_NotifyIconW(action, &data);
+    DestroyIcon(data.hIcon);
+  }
+}
+
+/// Takes the Keep monitor on icon out of the hidden area behind the `^` arrow,
+/// unless the user has already chosen where it goes. Windows has no call for this:
+/// Explorer keeps one key per icon and reads `IsPromoted` from it, undocumented.
+fn promote_keep_on_icon() {
+  let GUID {
+    data1,
+    data2,
+    data3,
+    data4: d,
+  } = KEEP_ON_GUID;
+  let guid = wide(&format!(
+    "{{{data1:08X}-{data2:04X}-{data3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+    d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+  ));
+  let (guid_name, promoted_name) = (wide("IconGuid"), wide("IsPromoted"));
+  unsafe {
+    let mut icons = null_mut();
+    let path = wide("Control Panel\\NotifyIconSettings");
+    let access = KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | KEY_SET_VALUE;
+    if RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, access, &mut icons) != 0 {
+      return; // Windows 10 has no such key
+    }
+    let mut icon = [0u16; 64];
+    let mut index = 0;
+    while RegEnumKeyW(icons, index, icon.as_mut_ptr(), icon.len() as u32) == 0 {
+      index += 1;
+      let mut found = [0u16; 39];
+      let mut len = size_of_val(&found) as u32;
+      let read = RegGetValueW(
+        icons,
+        icon.as_ptr(),
+        guid_name.as_ptr(),
+        RRF_RT_REG_SZ,
+        null_mut(),
+        found.as_mut_ptr().cast(),
+        &mut len,
+      );
+      if read != 0 || found[..] != guid[..] {
+        continue;
+      }
+      let chosen = RegGetValueW(
+        icons,
+        icon.as_ptr(),
+        promoted_name.as_ptr(),
+        RRF_RT_REG_DWORD,
+        null_mut(),
+        null_mut(),
+        null_mut(),
+      );
+      if chosen == ERROR_FILE_NOT_FOUND {
+        RegSetKeyValueW(
+          icons,
+          icon.as_ptr(),
+          promoted_name.as_ptr(),
+          REG_DWORD,
+          (&raw const ALWAYS_SHOW).cast(),
+          size_of::<u32>() as u32,
+        );
+      }
+    }
+    RegCloseKey(icons);
+  }
+}
+
+/// Shows a Windows notification. It belongs to the memory icon, which is always
+/// there: one from the Keep monitor on icon would vanish with it.
+fn notify(hwnd: HWND, title: &str, text: &str) {
+  let mut data = notify_data(hwnd, MEM_GUID);
+  data.uFlags |= NIF_INFO;
+  copy_text(&mut data.szInfoTitle, title);
+  copy_text(&mut data.szInfo, text);
+  unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
+fn start_keep_on(hwnd: HWND) {
+  let supply = power::Supply::read();
+  if KEEP_ON.get().is_some() || supply.is_low() {
+    return;
+  }
+  let Some(plan) = power::keep_monitor_on() else {
+    notify(
+      hwnd,
+      "Keep monitor on could not start",
+      "Windows did not accept the battery settings.",
+    );
+    return;
+  };
+  let plugged_in = supply.plugged_in == Some(true);
+  KEEP_ON.set(Some(KeepOn { plan, plugged_in }));
+  POWER_NOTIFICATIONS.set(POWER_EVENTS.map(|event| unsafe {
+    RegisterPowerSettingNotification(hwnd, &event, DEVICE_NOTIFY_WINDOW_HANDLE)
+  }));
+  show_keep_on(hwnd, NIM_ADD, plugged_in);
+  promote_keep_on_icon();
+  let text = if plugged_in {
+    "It starts when you unplug: the screen then stays on until 30 minutes without input."
+  } else {
+    "The screen stays on until 30 minutes without input."
+  };
+  notify(hwnd, "Keep monitor on is on", text);
+}
+
+/// Ends Keep monitor on, if it is on, and puts the user's settings back. False
+/// when Windows refused that; the saved copy then stays for the next start.
+fn end_keep_on(hwnd: HWND) -> bool {
+  if KEEP_ON.take().is_none() {
+    return true;
+  }
+  // Before the icon: the shell can be slow to answer while Windows shuts down.
+  let restored = power::restore_saved();
+  for notification in POWER_NOTIFICATIONS.replace([0; 3]) {
+    unsafe { UnregisterPowerSettingNotification(notification) };
+  }
+  unsafe { Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, KEEP_ON_GUID)) };
+  if !restored {
+    notify(
+      hwnd,
+      "Screen and sleep times not restored",
+      "Windows did not accept your normal times. TrayPulse Toolkit tries again at its next start.",
+    );
+  }
+  restored
+}
+
+/// Ends Keep monitor on and says so, after `reason`: a sentence, or nothing when the
+/// user just chose it. Quitting, shutdown and Turn off monitor end it silently.
+fn end_keep_on_and_tell(hwnd: HWND, reason: &str) {
+  if KEEP_ON.get().is_some() && end_keep_on(hwnd) {
+    let text = format!("{reason}Your normal screen and sleep times are back.");
+    notify(hwnd, "Keep monitor on is off", &text);
+  }
+}
+
+/// Ends Keep monitor on when the power source, battery or plan asks for it.
+fn check_power(hwnd: HWND) {
+  let Some(keep_on) = KEEP_ON.get() else {
+    return;
+  };
+  if power::active_plan().is_some_and(|plan| plan != keep_on.plan) {
+    end_keep_on_and_tell(hwnd, "You switched to another power plan. ");
+    return;
+  }
+  let supply = power::Supply::read();
+  match power::end_reason(keep_on.plugged_in, &supply) {
+    Some(power::End::Charger) => end_keep_on_and_tell(hwnd, "You plugged in. "),
+    Some(power::End::LowBattery) => {
+      // Without this the screen could go off at once: the idle time may already
+      // be past the user's own timeout.
+      power::restart_idle_time();
+      end_keep_on_and_tell(hwnd, "Battery is at 20% or less. ");
+    }
+    None => {
+      let plugged_in = supply.plugged_in.unwrap_or(keep_on.plugged_in);
+      if plugged_in != keep_on.plugged_in {
+        KEEP_ON.set(Some(KeepOn {
+          plugged_in,
+          ..keep_on
+        }));
+        show_keep_on(hwnd, NIM_MODIFY, plugged_in);
+      }
+    }
   }
 }
 
@@ -431,11 +677,14 @@ fn refresh(hwnd: HWND) {
 fn add_icons(hwnd: HWND) {
   // A crashed run can leave its icons behind, and adding a GUID that is
   // already in the tray fails: remove any first.
-  for gauge in [&MEM, &CPU] {
-    unsafe { Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, gauge.guid)) };
+  for guid in [MEM_GUID, CPU_GUID, KEEP_ON_GUID] {
+    unsafe { Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, guid)) };
   }
   show(hwnd, &MEM, NIM_ADD, 0);
   show(hwnd, &CPU, NIM_ADD, 0);
+  if let Some(keep_on) = KEEP_ON.get() {
+    show_keep_on(hwnd, NIM_ADD, keep_on.plugged_in);
+  }
   SHOWN_MEM.set(u32::MAX);
   SHOWN_CPU.set(u32::MAX);
   refresh(hwnd);
@@ -467,6 +716,18 @@ fn show_menu(hwnd: HWND) {
       }
       AppendMenuW(menu, MF_SEPARATOR, 0, null());
     }
+    let supply = power::Supply::read();
+    let keeps_on = KEEP_ON.get().is_some();
+    if supply.has_battery {
+      let (flags, label) = if keeps_on {
+        (MF_CHECKED, "Keep monitor on (30 min idle, on battery)")
+      } else if supply.is_low() {
+        (MF_GRAYED, "Keep monitor on (battery at 20% or less)")
+      } else {
+        (MF_STRING, "Keep monitor on (30 min idle, on battery)")
+      };
+      AppendMenuW(menu, flags, KEEP_ON_CMD, wide(label).as_ptr());
+    }
     let turn_off = wide(if HAS_HOTKEY.get() {
       "Turn off monitor\tCtrl+Alt+Shift+M"
     } else {
@@ -476,28 +737,50 @@ fn show_menu(hwnd: HWND) {
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     let label = wide("Quit TrayPulse Toolkit");
     AppendMenuW(menu, MF_STRING, QUIT_CMD, label.as_ptr());
-    let mut point: POINT = zeroed();
-    GetCursorPos(&mut point);
-    SetForegroundWindow(hwnd);
-    let command = TrackPopupMenu(
-      menu,
-      TPM_RETURNCMD | TPM_RIGHTBUTTON,
-      point.x,
-      point.y,
-      0,
-      hwnd,
-      null(),
-    );
-    DestroyMenu(menu);
-    match command as usize {
+    match pick(hwnd, menu) {
       QUIT_CMD => {
         DestroyWindow(hwnd);
       }
       TURN_OFF_CMD => start_turn_off_monitor(""),
-      command if command >= CORES_CMD => toggle_cores(command - CORES_CMD),
+      // What the menu showed, even if the state changed while it was open.
+      KEEP_ON_CMD if keeps_on => end_keep_on_and_tell(hwnd, ""),
+      KEEP_ON_CMD => start_keep_on(hwnd),
+      command if (CORES_CMD..CORES_CMD + CORE_LABELS.len()).contains(&command) => {
+        toggle_cores(command - CORES_CMD);
+      }
       _ => {}
     }
   }
+}
+
+/// The small menu of the Keep monitor on icon.
+fn show_keep_on_menu(hwnd: HWND) {
+  unsafe {
+    let menu = CreatePopupMenu();
+    let label = wide("Stop keeping monitor on");
+    AppendMenuW(menu, MF_STRING, KEEP_ON_CMD, label.as_ptr());
+    if pick(hwnd, menu) == KEEP_ON_CMD {
+      end_keep_on_and_tell(hwnd, "");
+    }
+  }
+}
+
+/// Shows `menu` at the cursor, destroys it, and returns the chosen command, or 0.
+unsafe fn pick(hwnd: HWND, menu: HMENU) -> usize {
+  let mut point: POINT = zeroed();
+  GetCursorPos(&mut point);
+  SetForegroundWindow(hwnd);
+  let command = TrackPopupMenu(
+    menu,
+    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+    point.x,
+    point.y,
+    0,
+    hwnd,
+    null(),
+  );
+  DestroyMenu(menu);
+  command as usize
 }
 
 /// Starts this exe again with TURN_OFF_FLAG: the overlay lives in its own
@@ -570,8 +853,23 @@ unsafe extern "system" fn window_proc(
     WM_TIMER => refresh(hwnd),
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_RBUTTONUP => show_menu(hwnd),
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_LBUTTONUP => open_task_manager(hwnd),
+    WM_KEEP_ON_TRAY if (lparam as u32 & 0xFFFF) == WM_RBUTTONUP => show_menu(hwnd),
+    WM_KEEP_ON_TRAY if (lparam as u32 & 0xFFFF) == WM_LBUTTONUP => show_keep_on_menu(hwnd),
+    WM_POWERBROADCAST => {
+      check_power(hwnd);
+      return 1;
+    }
+    WM_END_KEEP_ON => {
+      end_keep_on(hwnd);
+      return LRESULT::from(power::restore_saved());
+    }
+    // Windows is shutting down: there is no WM_DESTROY. 0 means it was cancelled.
+    WM_ENDSESSION if wparam != 0 => {
+      end_keep_on(hwnd);
+    }
     WM_HOTKEY if wparam == TURN_OFF_HOTKEY as WPARAM => start_turn_off_monitor(""),
     WM_DESTROY => {
+      end_keep_on(hwnd);
       UnregisterHotKey(hwnd, TURN_OFF_HOTKEY);
       Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, MEM_GUID));
       Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, CPU_GUID));
@@ -594,7 +892,11 @@ fn main() {
   // traypulse-toolkit.exe --turn-off-monitor [seconds]: the countdown overlay
   // only, without the one-copy check.
   let mut args = std::env::args().skip(1);
-  if args.next().as_deref() == Some(TURN_OFF_FLAG) {
+  let flag = args.next();
+  if flag.as_deref() == Some(RESTORE_FLAG) {
+    std::process::exit(i32::from(!power::restore_saved()));
+  }
+  if flag.as_deref() == Some(TURN_OFF_FLAG) {
     let seconds = args
       .next()
       .and_then(|arg| arg.parse().ok())
@@ -610,9 +912,10 @@ fn main() {
     if GetLastError() == ERROR_ALREADY_EXISTS {
       return;
     }
-    overlay::restore_screen_timeouts();
+    // After the one-copy check: a second start must not undo a running copy's.
+    power::restore_saved();
     let instance = GetModuleHandleW(null());
-    let class_name = wide("TrayPulseToolkit");
+    let class_name = wide(TRAY_CLASS);
     let mut class: WNDCLASSW = zeroed();
     class.lpfnWndProc = Some(window_proc);
     class.hInstance = instance;
