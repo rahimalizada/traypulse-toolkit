@@ -277,9 +277,10 @@ explorer shell:startup
 
 Windows 11 decides where tray icons sit, and new icons start in the hidden
 area behind the `^` arrow. Drag the icons onto the taskbar in the order you
-want, once; the Keep monitor on icon can be dragged while it shows. Each icon has
-a fixed GUID, so Windows treats it as the same icon on every start and keeps your
-order.
+want, once. The Keep monitor on icon goes onto the taskbar by itself; drag it
+behind the arrow and it stays there. The Microsoft Store version may not be able to
+do that: drag the icon out while it shows. Each icon has a fixed GUID, so Windows
+treats it as the same icon on every start and keeps your order.
 
 Windows ties those GUIDs to the path of the exe it first saw them from. If you
 move `traypulse-toolkit.exe` afterwards, its icons may stop appearing. Move it back,

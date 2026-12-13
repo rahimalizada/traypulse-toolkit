@@ -22,14 +22,17 @@ use windows_sys::Wdk::System::SystemInformation::{
   NtQuerySystemInformation, SystemProcessorPerformanceInformation,
 };
 use windows_sys::Win32::Foundation::{
-  CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HWND, LPARAM, LRESULT, POINT, WPARAM,
+  CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME, HWND, LPARAM,
+  LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{
   RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
 };
 use windows_sys::Win32::System::Registry::{
-  RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD,
+  RegCloseKey, RegEnumKeyW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY_CURRENT_USER,
+  KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, RRF_RT_REG_DWORD,
+  RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::SystemInformation::{
   GetSystemCpuSetInformation, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_CPU_SET_INFORMATION,
@@ -112,6 +115,8 @@ const LEVELS: &[(u32, [u8; 4])] = &[
 const STRETCH_BELOW: f32 = 25.0;
 // Keep monitor on's icon: on or off, so not one of the level colours.
 const BLUE: [u8; 4] = [246, 130, 59, 255];
+// `IsPromoted` of a tray icon that stays on the taskbar.
+static ALWAYS_SHOW: u32 = 1;
 const BORDER: [u8; 4] = [200, 200, 200, 255];
 const EMPTY: [u8; 4] = [40, 40, 40, 255];
 
@@ -494,6 +499,70 @@ fn show_keep_on(hwnd: HWND, action: u32, plugged_in: bool) {
   }
 }
 
+/// Takes the Keep monitor on icon out of the hidden area behind the `^` arrow,
+/// unless the user has already chosen where it goes. Windows has no call for this:
+/// Explorer keeps one key per icon and reads `IsPromoted` from it, undocumented.
+fn promote_keep_on_icon() {
+  let GUID {
+    data1,
+    data2,
+    data3,
+    data4: d,
+  } = KEEP_ON_GUID;
+  let guid = wide(&format!(
+    "{{{data1:08X}-{data2:04X}-{data3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+    d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+  ));
+  let (guid_name, promoted_name) = (wide("IconGuid"), wide("IsPromoted"));
+  unsafe {
+    let mut icons = null_mut();
+    let path = wide("Control Panel\\NotifyIconSettings");
+    let access = KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | KEY_SET_VALUE;
+    if RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, access, &mut icons) != 0 {
+      return; // Windows 10 has no such key
+    }
+    let mut icon = [0u16; 64];
+    let mut index = 0;
+    while RegEnumKeyW(icons, index, icon.as_mut_ptr(), icon.len() as u32) == 0 {
+      index += 1;
+      let mut found = [0u16; 39];
+      let mut len = size_of_val(&found) as u32;
+      let read = RegGetValueW(
+        icons,
+        icon.as_ptr(),
+        guid_name.as_ptr(),
+        RRF_RT_REG_SZ,
+        null_mut(),
+        found.as_mut_ptr().cast(),
+        &mut len,
+      );
+      if read != 0 || found[..] != guid[..] {
+        continue;
+      }
+      let chosen = RegGetValueW(
+        icons,
+        icon.as_ptr(),
+        promoted_name.as_ptr(),
+        RRF_RT_REG_DWORD,
+        null_mut(),
+        null_mut(),
+        null_mut(),
+      );
+      if chosen == ERROR_FILE_NOT_FOUND {
+        RegSetKeyValueW(
+          icons,
+          icon.as_ptr(),
+          promoted_name.as_ptr(),
+          REG_DWORD,
+          (&raw const ALWAYS_SHOW).cast(),
+          size_of::<u32>() as u32,
+        );
+      }
+    }
+    RegCloseKey(icons);
+  }
+}
+
 /// Shows a Windows notification. It belongs to the memory icon, which is always
 /// there: one from the Keep monitor on icon would vanish with it.
 fn notify(hwnd: HWND, title: &str, text: &str) {
@@ -523,6 +592,7 @@ fn start_keep_on(hwnd: HWND) {
     RegisterPowerSettingNotification(hwnd, &event, DEVICE_NOTIFY_WINDOW_HANDLE)
   }));
   show_keep_on(hwnd, NIM_ADD, plugged_in);
+  promote_keep_on_icon();
   let text = if plugged_in {
     "It starts when you unplug: the screen then stays on until 30 minutes without input."
   } else {

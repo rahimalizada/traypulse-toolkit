@@ -8,6 +8,8 @@ TrayPulse Toolkit collects no personal information and no other data.
 - It saves two things in the Windows registry: which CPU core types the CPU
   icon counts, and, while Keep monitor on or Turn off monitor has changed them,
   your original screen and sleep times, to put them back. Both stay on your PC.
+- It sets one Windows setting: that the Keep monitor on icon shows on the
+  taskbar, unless you already chose.
 - It never connects to the internet and sends nothing to anyone, the developer
   included.
 - It has no account, no ads, no analytics and no crash reporting.
