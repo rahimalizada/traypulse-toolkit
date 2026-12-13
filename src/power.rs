@@ -1,6 +1,6 @@
 // The power plan's screen and sleep timeouts, and the saved copies that put the
 // user's own values back. Two features change them: Turn off monitor (the screen,
-// for a few seconds) and Keep monitor on (screen and sleep, on battery only).
+// for a few seconds) and Keep monitor on (screen and sleep).
 // Each saves the originals in the registry before its first change and deletes
 // them only once they are back, so a saved value always means "still to restore".
 
@@ -23,8 +23,9 @@ use windows_sys::Win32::System::Registry::{
 
 use crate::{wide, SETTINGS_KEY};
 
-/// How long Keep monitor on leaves the screen on and the PC awake without input.
-const KEEP_ON_SECONDS: u32 = 30 * 60;
+// How long Keep monitor on leaves the screen on and the PC awake without input.
+const KEEP_ON_BATTERY_SECONDS: u32 = 30 * 60;
+const KEEP_ON_PLUGGED_IN_SECONDS: u32 = 60 * 60;
 /// At this battery percentage or below, Keep monitor on ends.
 const LOW_BATTERY: u8 = 20;
 
@@ -33,17 +34,44 @@ const VIDEO_SUBGROUP: GUID = GUID::from_u128(0x7516b95f_f776_4464_8c53_06167f40c
 const VIDEO_TIMEOUT: GUID = GUID::from_u128(0x3c0bc021_c8a8_4e07_a973_6b14cbcb2b7e);
 const SLEEP_SUBGROUP: GUID = GUID::from_u128(0x238c9fa8_0aad_41ed_83f4_97be242c8f20);
 const SLEEP_TIMEOUT: GUID = GUID::from_u128(0x29f6c1db_86da_48c5_9fdb_f2b67b1f44da);
-// The settings Keep monitor on changes, in the order of SavedBattery::timeouts.
-const BATTERY_SETTINGS: [(GUID, GUID); 2] = [
-  (VIDEO_SUBGROUP, VIDEO_TIMEOUT),
-  (SLEEP_SUBGROUP, SLEEP_TIMEOUT),
+
+/// One timeout Keep monitor on changes: the power plan has each twice, for plugged
+/// in and for battery.
+struct Setting {
+  plugged_in: bool,
+  subgroup: GUID,
+  timeout: GUID,
+  keep_on_seconds: u32,
+}
+
+const fn setting(plugged_in: bool, subgroup: GUID, timeout: GUID) -> Setting {
+  Setting {
+    plugged_in,
+    subgroup,
+    timeout,
+    keep_on_seconds: if plugged_in {
+      KEEP_ON_PLUGGED_IN_SECONDS
+    } else {
+      KEEP_ON_BATTERY_SECONDS
+    },
+  }
+}
+
+// In the order of SavedTimeouts::timeouts.
+const SETTINGS: [Setting; 4] = [
+  setting(false, VIDEO_SUBGROUP, VIDEO_TIMEOUT),
+  setting(false, SLEEP_SUBGROUP, SLEEP_TIMEOUT),
+  setting(true, VIDEO_SUBGROUP, VIDEO_TIMEOUT),
+  setting(true, SLEEP_SUBGROUP, SLEEP_TIMEOUT),
 ];
 
 // Turn off monitor's copy: the screen timeouts, plugged in and on battery.
 const SAVED_SCREEN_VALUE: &str = "SavedScreenTimeouts";
-// Keep monitor on's copy: a SavedBattery.
-const SAVED_BATTERY_VALUE: &str = "SavedBatteryTimeouts";
-const SAVED_BATTERY_SIZE: usize = 24;
+// Keep monitor on's copy: a SavedTimeouts. The name is from 0.11.0, which saved only
+// the battery timeouts; keeping it lets an upgrade restore what that version left.
+const SAVED_KEEP_ON_VALUE: &str = "SavedBatteryTimeouts";
+const SAVED_KEEP_ON_SIZE: usize = 32;
+const SAVED_BATTERY_ONLY_SIZE: usize = 24;
 
 /// A power plan's GUID as bytes, so plans can be compared and saved.
 pub type PlanId = [u8; 16];
@@ -52,46 +80,50 @@ fn plan_guid(plan: PlanId) -> GUID {
   unsafe { transmute::<PlanId, GUID>(plan) }
 }
 
-/// The battery timeouts of one plan, in seconds, as the user had them.
+/// The timeouts of one plan, in seconds, as the user had them.
 #[derive(Debug, PartialEq)]
-struct SavedBattery {
+struct SavedTimeouts {
   plan: PlanId,
-  timeouts: [u32; 2],
+  timeouts: [u32; SETTINGS.len()],
 }
 
-impl SavedBattery {
-  fn to_bytes(&self) -> [u8; SAVED_BATTERY_SIZE] {
-    let mut bytes = [0; SAVED_BATTERY_SIZE];
+impl SavedTimeouts {
+  fn to_bytes(&self) -> [u8; SAVED_KEEP_ON_SIZE] {
+    let mut bytes = [0; SAVED_KEEP_ON_SIZE];
     bytes[..16].copy_from_slice(&self.plan);
-    bytes[16..20].copy_from_slice(&self.timeouts[0].to_le_bytes());
-    bytes[20..].copy_from_slice(&self.timeouts[1].to_le_bytes());
+    bytes[16..].copy_from_slice(&self.timeouts.map(u32::to_le_bytes).concat());
     bytes
   }
 
-  fn from_bytes(bytes: &[u8]) -> Option<Self> {
-    let bytes: &[u8; SAVED_BATTERY_SIZE] = bytes.try_into().ok()?;
+  fn from_bytes(saved: &[u8]) -> Option<Self> {
+    if saved.len() != SAVED_KEEP_ON_SIZE && saved.len() != SAVED_BATTERY_ONLY_SIZE {
+      return None;
+    }
+    // A battery-only copy leaves the plugged-in timeouts at 0: nothing to put back.
+    let mut bytes = [0; SAVED_KEEP_ON_SIZE];
+    bytes[..saved.len()].copy_from_slice(saved);
     let seconds = |at: usize| u32::from_le_bytes(std::array::from_fn(|i| bytes[at + i]));
     Some(Self {
       plan: std::array::from_fn(|i| bytes[i]),
-      timeouts: [seconds(16), seconds(20)],
+      timeouts: std::array::from_fn(|i| seconds(16 + 4 * i)),
     })
   }
 }
 
-/// The timeout to use while Keep monitor on is on. A longer one stays, and so
-/// does 0, which is "never".
-fn kept_on(original: u32) -> u32 {
+/// The timeout to use while Keep monitor on is on: at least `keep_on_seconds`. A
+/// longer one stays, and so does 0, which is "never".
+fn kept_on(original: u32, keep_on_seconds: u32) -> u32 {
   if original == 0 {
     0
   } else {
-    original.max(KEEP_ON_SECONDS)
+    original.max(keep_on_seconds)
   }
 }
 
 /// The value to write when Keep monitor on ends. `None` when there is nothing to
 /// undo, or when the user changed the setting meanwhile: theirs stays.
-fn put_back(original: u32, current: u32) -> Option<u32> {
-  let ours = kept_on(original);
+fn put_back(original: u32, current: u32, keep_on_seconds: u32) -> Option<u32> {
+  let ours = kept_on(original, keep_on_seconds);
   (current == ours && original != ours).then_some(original)
 }
 
@@ -133,7 +165,7 @@ pub enum End {
 }
 
 /// Why Keep monitor on must end now, if it must. Only plugging in ends it, not
-/// being plugged in: it can be turned on at the charger, before unplugging.
+/// being plugged in: turned on at the charger, it stays on there and when unplugged.
 pub fn end_reason(was_plugged_in: bool, now: &Supply) -> Option<End> {
   if now.is_low() {
     Some(End::LowBattery)
@@ -149,7 +181,7 @@ pub fn restart_idle_time() {
   unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
 }
 
-/// Raises the active plan's battery timeouts and returns that plan. `None` when
+/// Raises the active plan's timeouts and returns that plan. `None` when
 /// Windows refused a step; the user's values are then back in place.
 pub fn keep_monitor_on() -> Option<PlanId> {
   // A leftover copy goes back first, so our own value is never saved as the user's.
@@ -157,46 +189,46 @@ pub fn keep_monitor_on() -> Option<PlanId> {
     return None;
   }
   let plan = active_plan()?;
-  let saved = SavedBattery {
-    plan,
-    timeouts: [
-      read_battery_timeout(plan, 0).ok()?,
-      read_battery_timeout(plan, 1).ok()?,
-    ],
-  };
-  if !save(SAVED_BATTERY_VALUE, &saved.to_bytes()) {
+  let mut timeouts = [0; SETTINGS.len()];
+  for (seconds, setting) in timeouts.iter_mut().zip(&SETTINGS) {
+    *seconds = read_timeout(plan, setting).ok()?;
+  }
+  let saved = SavedTimeouts { plan, timeouts };
+  if !save(SAVED_KEEP_ON_VALUE, &saved.to_bytes()) {
     return None;
   }
-  let raised = (0..saved.timeouts.len())
-    .all(|setting| write_battery_timeout(plan, setting, kept_on(saved.timeouts[setting])));
+  let raised = SETTINGS.iter().zip(timeouts).all(|(setting, original)| {
+    write_timeout(plan, setting, kept_on(original, setting.keep_on_seconds))
+  });
   if raised && apply_active_plan() {
     return Some(plan);
   }
-  restore_battery_timeouts();
+  restore_kept_timeouts();
   None
 }
 
 /// Puts back everything still saved, and says whether nothing is left to restore.
 /// The order matters after a crash that left both copies: Turn off monitor's holds
-/// the value Keep monitor on had set, which restore_battery_timeouts must find.
+/// the value Keep monitor on had set, which restore_kept_timeouts must find.
 pub fn restore_saved() -> bool {
-  restore_screen_timeouts() && restore_battery_timeouts()
+  restore_screen_timeouts() && restore_kept_timeouts()
 }
 
-fn restore_battery_timeouts() -> bool {
-  let mut bytes = [0u8; SAVED_BATTERY_SIZE];
-  let saved = match read_saved(SAVED_BATTERY_VALUE, &mut bytes) {
-    Ok(len) => SavedBattery::from_bytes(&bytes[..len]),
+fn restore_kept_timeouts() -> bool {
+  let mut bytes = [0u8; SAVED_KEEP_ON_SIZE];
+  let saved = match read_saved(SAVED_KEEP_ON_VALUE, &mut bytes) {
+    Ok(len) => SavedTimeouts::from_bytes(&bytes[..len]),
     Err(ERROR_FILE_NOT_FOUND) => return true,
     Err(ERROR_MORE_DATA | ERROR_UNSUPPORTED_TYPE) => None,
     Err(_) => return false,
   };
   // A damaged copy cannot be restored: drop it.
   let restored = saved.is_none_or(|saved| {
-    let written = (0..saved.timeouts.len()).all(|setting| {
-      match read_battery_timeout(saved.plan, setting) {
-        Ok(current) => put_back(saved.timeouts[setting], current)
-          .is_none_or(|original| write_battery_timeout(saved.plan, setting, original)),
+    let mut timeouts = SETTINGS.iter().zip(saved.timeouts);
+    let written = timeouts.all(|(setting, original)| {
+      match read_timeout(saved.plan, setting) {
+        Ok(current) => put_back(original, current, setting.keep_on_seconds)
+          .is_none_or(|original| write_timeout(saved.plan, setting, original)),
         // The plan was deleted, and its settings with it.
         Err(ERROR_FILE_NOT_FOUND) => true,
         Err(_) => false,
@@ -204,29 +236,35 @@ fn restore_battery_timeouts() -> bool {
     });
     written && apply_active_plan()
   });
-  restored && delete_saved(SAVED_BATTERY_VALUE)
+  restored && delete_saved(SAVED_KEEP_ON_VALUE)
 }
 
-fn read_battery_timeout(plan: PlanId, setting: usize) -> Result<u32, u32> {
-  let (subgroup, timeout) = &BATTERY_SETTINGS[setting];
+fn read_timeout(plan: PlanId, setting: &Setting) -> Result<u32, u32> {
+  let plan = plan_guid(plan);
+  let (subgroup, timeout) = (&setting.subgroup, &setting.timeout);
   let mut seconds = 0;
   match unsafe {
-    PowerReadDCValueIndex(
-      null_mut(),
-      &plan_guid(plan),
-      subgroup,
-      timeout,
-      &mut seconds,
-    )
+    if setting.plugged_in {
+      PowerReadACValueIndex(null_mut(), &plan, subgroup, timeout, &mut seconds)
+    } else {
+      PowerReadDCValueIndex(null_mut(), &plan, subgroup, timeout, &mut seconds)
+    }
   } {
     ERROR_SUCCESS => Ok(seconds),
     error => Err(error),
   }
 }
 
-fn write_battery_timeout(plan: PlanId, setting: usize, seconds: u32) -> bool {
-  let (subgroup, timeout) = &BATTERY_SETTINGS[setting];
-  unsafe { PowerWriteDCValueIndex(null_mut(), &plan_guid(plan), subgroup, timeout, seconds) == 0 }
+fn write_timeout(plan: PlanId, setting: &Setting, seconds: u32) -> bool {
+  let plan = plan_guid(plan);
+  let (subgroup, timeout) = (&setting.subgroup, &setting.timeout);
+  unsafe {
+    if setting.plugged_in {
+      PowerWriteACValueIndex(null_mut(), &plan, subgroup, timeout, seconds) == 0
+    } else {
+      PowerWriteDCValueIndex(null_mut(), &plan, subgroup, timeout, seconds) == 0
+    }
+  }
 }
 
 /// The plan Windows uses now.
@@ -363,61 +401,98 @@ mod tests {
     }
   }
 
+  const ON_BATTERY: u32 = 30 * MINUTE;
+  const PLUGGED_IN: u32 = 60 * MINUTE;
+
   #[test]
-  fn a_battery_timeout_of_3_minutes_becomes_30_minutes() {
-    assert_eq!(kept_on(3 * MINUTE), 30 * MINUTE);
+  fn on_battery_every_timeout_is_kept_for_30_minutes_and_plugged_in_for_1_hour() {
+    let kept = SETTINGS.map(|setting| (setting.plugged_in, setting.keep_on_seconds));
+    assert_eq!(
+      kept,
+      [
+        (false, ON_BATTERY),
+        (false, ON_BATTERY),
+        (true, PLUGGED_IN),
+        (true, PLUGGED_IN)
+      ]
+    );
   }
 
   #[test]
-  fn a_battery_timeout_of_60_minutes_stays_60_minutes() {
-    assert_eq!(kept_on(60 * MINUTE), 60 * MINUTE);
+  fn a_shorter_timeout_is_raised_to_the_limit() {
+    assert_eq!(kept_on(3 * MINUTE, ON_BATTERY), 30 * MINUTE);
+    assert_eq!(kept_on(15 * MINUTE, PLUGGED_IN), 60 * MINUTE);
   }
 
   #[test]
-  fn a_battery_timeout_of_never_stays_never() {
-    assert_eq!(kept_on(NEVER), NEVER);
+  fn a_longer_timeout_stays() {
+    assert_eq!(kept_on(60 * MINUTE, ON_BATTERY), 60 * MINUTE);
+    assert_eq!(kept_on(120 * MINUTE, PLUGGED_IN), 120 * MINUTE);
   }
 
   #[test]
-  fn a_timeout_still_at_our_30_minutes_goes_back_to_the_original() {
-    assert_eq!(put_back(3 * MINUTE, 30 * MINUTE), Some(3 * MINUTE));
+  fn a_timeout_of_never_stays_never() {
+    assert_eq!(kept_on(NEVER, ON_BATTERY), NEVER);
+    assert_eq!(kept_on(NEVER, PLUGGED_IN), NEVER);
+  }
+
+  #[test]
+  fn a_timeout_still_at_our_limit_goes_back_to_the_original() {
+    let original = 3 * MINUTE;
+    assert_eq!(put_back(original, 30 * MINUTE, ON_BATTERY), Some(original));
+    assert_eq!(put_back(original, 60 * MINUTE, PLUGGED_IN), Some(original));
   }
 
   #[test]
   fn a_timeout_the_user_changed_meanwhile_stays() {
-    assert_eq!(put_back(3 * MINUTE, 10 * MINUTE), None);
+    assert_eq!(put_back(3 * MINUTE, 10 * MINUTE, ON_BATTERY), None);
+    assert_eq!(put_back(3 * MINUTE, 30 * MINUTE, PLUGGED_IN), None);
   }
 
   #[test]
   fn a_timeout_we_never_changed_is_not_written() {
-    assert_eq!(put_back(60 * MINUTE, 60 * MINUTE), None);
-    assert_eq!(put_back(NEVER, NEVER), None);
+    assert_eq!(put_back(60 * MINUTE, 60 * MINUTE, ON_BATTERY), None);
+    assert_eq!(put_back(NEVER, NEVER, ON_BATTERY), None);
   }
 
   #[test]
   fn saved_plan_and_timeouts_read_back_the_same() {
-    let saved = SavedBattery {
+    let saved = SavedTimeouts {
       plan: std::array::from_fn(|i| i as u8),
-      timeouts: [180, 900],
+      timeouts: [180, 900, 1200, 2400],
     };
-    assert_eq!(SavedBattery::from_bytes(&saved.to_bytes()), Some(saved));
+    assert_eq!(SavedTimeouts::from_bytes(&saved.to_bytes()), Some(saved));
   }
 
   #[test]
   fn saved_bytes_keep_their_layout_so_a_later_version_can_restore_them() {
-    let saved = SavedBattery {
+    let saved = SavedTimeouts {
       plan: [7; 16],
-      timeouts: [180, 900],
+      timeouts: [180, 900, 1200, 2400],
     };
-    let mut bytes = [7; SAVED_BATTERY_SIZE];
-    bytes[16..].copy_from_slice(&[180, 0, 0, 0, 132, 3, 0, 0]); // screen, then sleep
+    let mut bytes = [7; SAVED_KEEP_ON_SIZE];
+    bytes[16..24].copy_from_slice(&[180, 0, 0, 0, 132, 3, 0, 0]); // battery: screen, sleep
+    bytes[24..].copy_from_slice(&[176, 4, 0, 0, 96, 9, 0, 0]); // plugged in: screen, sleep
     assert_eq!(saved.to_bytes(), bytes);
   }
 
   #[test]
+  fn a_copy_from_0_11_0_restores_battery_and_leaves_plugged_in_alone() {
+    let mut bytes = [7; 24];
+    bytes[16..].copy_from_slice(&[180, 0, 0, 0, 132, 3, 0, 0]);
+    let saved = SavedTimeouts::from_bytes(&bytes).unwrap();
+    assert_eq!(saved.plan, [7; 16]);
+    assert_eq!(saved.timeouts, [180, 900, 0, 0]);
+    for current in [NEVER, 15 * MINUTE, PLUGGED_IN] {
+      assert_eq!(put_back(saved.timeouts[2], current, PLUGGED_IN), None);
+    }
+  }
+
+  #[test]
   fn a_saved_value_of_the_wrong_size_is_refused() {
-    assert_eq!(SavedBattery::from_bytes(&[0; 23]), None);
-    assert_eq!(SavedBattery::from_bytes(&[0; 25]), None);
+    for len in [0, 23, 25, 31, 33] {
+      assert_eq!(SavedTimeouts::from_bytes(&vec![0; len]), None);
+    }
   }
 
   #[test]

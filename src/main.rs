@@ -1,8 +1,8 @@
 // TrayPulse Toolkit: two tray icons, memory and CPU, each a bar filled to the current
 // usage and coloured by its level. Hovering an icon shows the percentage.
 // Right-click → choose which core types the CPU icon counts, keep the monitor on
-// while on battery (a third icon shows it), turn off the monitor (in a second,
-// short-lived process), or Quit.
+// (a third icon shows it), turn off the monitor (in a second, short-lived process),
+// or Quit.
 // Plain Win32 calls only, so the binary stays small and idle cost stays near zero.
 #![windows_subsystem = "windows"]
 // The preview build replaces main, which leaves the tray loop unused.
@@ -488,7 +488,7 @@ fn show_keep_on(hwnd: HWND, action: u32, plugged_in: bool) {
   data.uCallbackMessage = WM_KEEP_ON_TRAY;
   data.hIcon = cup_icon();
   let tip = if plugged_in {
-    "Keep monitor on: starts when you unplug"
+    "Monitor stays on: off after 1 h idle"
   } else {
     "Monitor stays on: off after 30 min idle"
   };
@@ -582,7 +582,7 @@ fn start_keep_on(hwnd: HWND) {
     notify(
       hwnd,
       "Keep monitor on could not start",
-      "Windows did not accept the battery settings.",
+      "Windows did not accept the new screen and sleep times.",
     );
     return;
   };
@@ -593,8 +593,10 @@ fn start_keep_on(hwnd: HWND) {
   }));
   show_keep_on(hwnd, NIM_ADD, plugged_in);
   promote_keep_on_icon();
-  let text = if plugged_in {
-    "It starts when you unplug: the screen then stays on until 30 minutes without input."
+  let text = if !supply.has_battery {
+    "The screen stays on until 1 hour without input."
+  } else if plugged_in {
+    "The screen stays on until 1 hour without input, or 30 minutes once you unplug."
   } else {
     "The screen stays on until 30 minutes without input."
   };
@@ -718,16 +720,19 @@ fn show_menu(hwnd: HWND) {
     }
     let supply = power::Supply::read();
     let keeps_on = KEEP_ON.get().is_some();
-    if supply.has_battery {
-      let (flags, label) = if keeps_on {
-        (MF_CHECKED, "Keep monitor on (30 min idle, on battery)")
-      } else if supply.is_low() {
-        (MF_GRAYED, "Keep monitor on (battery at 20% or less)")
-      } else {
-        (MF_STRING, "Keep monitor on (30 min idle, on battery)")
-      };
-      AppendMenuW(menu, flags, KEEP_ON_CMD, wide(label).as_ptr());
-    }
+    let limits = if supply.has_battery {
+      "Keep monitor on (1 h idle, 30 min on battery)"
+    } else {
+      "Keep monitor on (1 h idle)"
+    };
+    let (flags, label) = if keeps_on {
+      (MF_CHECKED, limits)
+    } else if supply.is_low() {
+      (MF_GRAYED, "Keep monitor on (battery at 20% or less)")
+    } else {
+      (MF_STRING, limits)
+    };
+    AppendMenuW(menu, flags, KEEP_ON_CMD, wide(label).as_ptr());
     let turn_off = wide(if HAS_HOTKEY.get() {
       "Turn off monitor\tCtrl+Alt+Shift+M"
     } else {
