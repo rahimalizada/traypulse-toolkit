@@ -176,6 +176,13 @@ pub fn end_reason(was_plugged_in: bool, now: &Supply) -> Option<End> {
   }
 }
 
+/// How long a plan leaves the screen on without input, in seconds: 0 is "never", and
+/// also what an unreadable setting gives.
+pub fn screen_seconds(plan: PlanId, plugged_in: bool) -> u32 {
+  let screen = setting(plugged_in, VIDEO_SUBGROUP, VIDEO_TIMEOUT);
+  read_timeout(plan, &screen).unwrap_or(0)
+}
+
 /// Restarts Windows' count of time without input, once.
 pub fn restart_idle_time() {
   unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
