@@ -1,6 +1,6 @@
 // Turn off monitor: a dim overlay over every display counts down, then turns
-// them all off. Enter skips the wait, Esc cancels. Moving the mouse or pressing
-// a key turns the displays back on.
+// them all off. Enter skips the wait, Esc or a click cancels. Moving the mouse
+// or pressing a key turns the displays back on.
 // It runs in its own process (traypulse-toolkit.exe --turn-off-monitor): the
 // system components its window loads stay until the process ends, so the tray
 // app's process never loads them.
@@ -180,7 +180,7 @@ unsafe fn paint(hwnd: HWND) {
     (seconds.as_str(), number_font, NUMBER_COLOR, -80, 50),
     ("Turning off the monitor", label_font, LABEL_COLOR, 56, 88),
     (
-      "Esc cancels · Enter turns off now",
+      "Esc or click cancels · Enter turns off now",
       hint_font,
       HINT_COLOR,
       104,
@@ -262,6 +262,12 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
   match message {
     WM_KEYDOWN if wparam == VK_ESCAPE as WPARAM => {
+      DestroyWindow(hwnd);
+      0
+    }
+    // On release, not press: the window underneath would get the release, and a
+    // right-click would open its menu.
+    WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
       DestroyWindow(hwnd);
       0
     }
