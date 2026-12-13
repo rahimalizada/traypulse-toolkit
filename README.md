@@ -31,15 +31,17 @@ ends. Timeouts that are already longer, or "never", stay as they are.
 Turned on while plugged in, it stays on when you unplug. While it is on, a blue cup
 icon shows in the tray: left-click it → **Stop keeping monitor on**. The same cup
 shows as a small dim badge above the taskbar on the main display, also over most
-full-screen apps: hover it to see the limit, click it for the same menu. A Windows
-notification tells you when it turns on and off; quitting and Turn off monitor end
-it without one. It also ends when:
+full-screen apps: hover it to see the limit, click it for the same menu. It also
+ends when:
 
 - you plug in. Turn it on again for the 1 hour;
 - the battery is at 20% or less while unplugged;
 - Turn off monitor turns the displays off;
 - you switch to another power plan;
 - TrayPulse Toolkit quits. It is always off after a start.
+
+A Windows notification tells you why when the charger, the battery or the power plan
+ended it.
 
 After a crash or a power cut, your settings come back the next time TrayPulse
 Toolkit starts. The setup's uninstaller puts them back too. The Microsoft Store
