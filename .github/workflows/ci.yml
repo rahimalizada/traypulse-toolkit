@@ -26,6 +26,12 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      # Compiled dependencies, saved from main only: a cache saved from a pull request
+      # is readable only there and pushes main's caches out of the 10 GB.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Add ARM64 target
         run: rustup target add aarch64-pc-windows-msvc
 
