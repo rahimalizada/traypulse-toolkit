@@ -5,6 +5,13 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.13.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.12.0...v0.13.0) (2026-12-19)
+
+
+### Features
+
+* **app:** open a live Processes window from the tray ([#25](https://github.com/rahimalizada/traypulse-toolkit/issues/25)) ([cfc6fa2](https://github.com/rahimalizada/traypulse-toolkit/commit/cfc6fa2aca5be171e9cf57b06c16ade5f983eb465abf69f82eb4623857d60913))
+
 ## [0.12.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.11.0...v0.12.0) (2026-12-13)
 
 

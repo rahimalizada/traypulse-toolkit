@@ -6816,7 +6816,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "traypulse-processes"
-version = "0.1.0"
+version = "0.13.0"
 dependencies = [
  "gpui-kit",
  "windows-sys 0.59.0",
@@ -6824,7 +6824,7 @@ dependencies = [
 
 [[package]]
 name = "traypulse-toolkit"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "embed-resource",
  "windows-sys 0.59.0",
