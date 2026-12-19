@@ -23,11 +23,12 @@ on while you are away from it, all on about 1.5 MB of memory.
 ## Processes
 
 The installer, Store package and portable zips include `traypulse-processes.exe`.
-It runs only while its window is open. Closing the window stops sampling and
-leaves the lightweight tray app running.
+It uses native Windows controls and pauses sampling while minimized.
+Closing the window exits the companion and leaves the tray app running.
 
-Search by name or process ID (Ctrl+F), click a column to sort each group,
-or select a process to see its details. Click it again to see the PC summary.
+Press Ctrl+F to search by name or process ID. Press Esc in the field to clear it.
+Click a column to sort each group. Select a process to see its details.
+Select it again to see the PC summary.
 The charts keep the latest 60 readings in memory. Disk and network charts
 show system activity. The I/O columns include all reads and writes attributed
 to a process, including non-disk I/O. GPU usage shows the busiest engine.
@@ -183,7 +184,6 @@ once, and a running exe cannot be overwritten.
 | Git | getting the code | `winget install Git.Git` |
 | Rust (rustup) | every build | `winget install Rustlang.Rustup` |
 | A C toolchain | the app icon and version info in the exe; with MSVC also the linker | GNU or MSVC, below |
-| Windows SDK with `fxc.exe` | GPUI Kit shaders in Processes | Visual Studio Installer → Windows SDK |
 | Inno Setup 6 | the setup exe (optional) | `winget install JRSoftware.InnoSetup` |
 
 Open a new terminal after installing, so the new commands are on `PATH`.
@@ -233,7 +233,7 @@ cargo build --release
 ```
 
 Keep `traypulse-toolkit.exe` and `traypulse-processes.exe` together. To build only
-the tray app without GPUI Kit, use `cargo build --release -p traypulse-toolkit`. Copy the tray app
+the tray app, use `cargo build --release -p traypulse-toolkit`. Copy the tray app
 anywhere you like before first use (see [Tray order](#tray-order) for why
 before first use).
 

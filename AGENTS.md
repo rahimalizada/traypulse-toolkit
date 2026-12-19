@@ -5,7 +5,7 @@ Read [README.md](README.md) first for what the app does.
 
 ## The project
 
-- The optional Processes window lives in `processes/`, a separate GPUI Kit
+- The optional Processes window lives in `processes/`, a separate native Win32
   executable. Its dependencies and sampling stay out of the tray app.
 - One small Windows tray app: memory and CPU usage as two tray icons, and a
   badge above the taskbar while Keep monitor on is on.

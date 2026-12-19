@@ -90,7 +90,7 @@ unsafe extern "system" fn visible(hwnd: HWND, param: LPARAM) -> BOOL {
 }
 
 // Windows PDH returns one value per adapter or GPU engine instance.
-fn instances(counter: isize) -> Option<Vec<(String, f64)>> {
+fn instances(counter: isize, buf: &mut Vec<u64>, active_only: bool) -> Option<Vec<(String, f64)>> {
   if counter == 0 {
     return None;
   }
@@ -101,14 +101,24 @@ fn instances(counter: isize) -> Option<Vec<(String, f64)>> {
     if bytes == 0 {
       return None;
     }
-    let mut buf = vec![0u64; (bytes as usize).div_ceil(8)];
+    let words = (bytes as usize).div_ceil(8);
+    if buf.len() < words {
+      buf.resize(words, 0);
+    }
     let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
     if PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, items) != 0 {
       return None;
     }
     let mut values = Vec::new();
+    let mut available = false;
     for item in std::slice::from_raw_parts(items, count as usize) {
       if item.FmtValue.CStatus > 1 || item.szName.is_null() {
+        continue;
+      }
+      available = true;
+      // Most GPU engines are idle. Their long instance names never need decoding.
+      let value = item.FmtValue.Anonymous.doubleValue;
+      if active_only && value == 0. {
         continue;
       }
       let mut len = 0;
@@ -116,9 +126,9 @@ fn instances(counter: isize) -> Option<Vec<(String, f64)>> {
         len += 1
       }
       let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.szName, len));
-      values.push((name, item.FmtValue.Anonymous.doubleValue));
+      values.push((name, value));
     }
-    (!values.is_empty()).then_some(values)
+    available.then_some(values)
   }
 }
 
@@ -193,7 +203,8 @@ impl Monitor {
       .replace(now)
       .map_or(1., |old| now.duration_since(old).as_secs_f64().max(0.001));
     let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) }.max(1) as f64;
-    let mut next = HashMap::new();
+    let mut next = HashMap::with_capacity(self.previous.len());
+    result.rows.reserve(self.previous.len());
     let mut offset = 0;
     loop {
       // SYSTEM_PROCESS_INFORMATION uses byte offsets into this aligned buffer.
@@ -245,15 +256,16 @@ impl Monitor {
     }
     self.previous = next;
     if self.query != 0 && unsafe { PdhCollectQueryData(self.query) } == 0 {
-      result.values[2] = instances(self.counters[0]).and_then(|items| {
+      // Process names and times have been copied out, so PDH can reuse the snapshot buffer.
+      result.values[2] = instances(self.counters[0], &mut self.buf, false).and_then(|items| {
         items
           .into_iter()
           .find(|(name, _)| name == "_Total")
           .map(|(_, v)| v)
       });
-      result.values[3] =
-        instances(self.counters[1]).map(|items| items.iter().map(|(_, v)| v).sum());
-      if let Some(items) = instances(self.counters[2]) {
+      result.values[3] = instances(self.counters[1], &mut self.buf, false)
+        .map(|items| items.iter().map(|(_, v)| v).sum());
+      if let Some(items) = instances(self.counters[2], &mut self.buf, true) {
         let mut engines = HashMap::new();
         let mut usage = HashMap::<u32, f64>::new();
         for (name, value) in &items {
@@ -265,7 +277,7 @@ impl Monitor {
             }
           }
         }
-        result.values[4] = engines.into_values().reduce(f64::max).map(|v| v.min(100.));
+        result.values[4] = Some(engines.into_values().fold(0., f64::max).min(100.));
         for row in &mut result.rows {
           row.gpu = Some(*usage.get(&row.pid).unwrap_or(&0.));
         }
