@@ -23,7 +23,8 @@ foreach ($arch in $exes.Keys) {
   $stage = Join-Path $work "stage-$arch"
   Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $stage | Out-Null
-  Copy-Item $exes[$arch], "$PSScriptRoot\msix\*.png" $stage
+  $processes = Join-Path (Split-Path $exes[$arch]) 'traypulse-processes.exe'
+  Copy-Item $exes[$arch], $processes, "$PSScriptRoot\msix\*.png" $stage
   # The Store wants four version parts, the last one 0.
   $text = $manifest.Replace('Version="0.0.0.0"', "Version=`"$Version.0`"")
   $text.Replace('ProcessorArchitecture="x64"', "ProcessorArchitecture=`"$arch`"") |

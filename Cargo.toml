@@ -40,3 +40,11 @@ strip = true
 
 [build-dependencies]
 embed-resource = "3.0.12"
+
+[workspace]
+members = ["processes"]
+default-members = [".", "processes"]
+resolver = "2"
+
+[profile.dev]
+debug = 0

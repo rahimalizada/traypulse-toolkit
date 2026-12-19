@@ -103,10 +103,10 @@ jobs:
           Copy-Item target\release\traypulse-toolkit.exe .
           Copy-Item target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe traypulse-toolkit-arm64.exe
           Copy-Item "target\installer\$setup", "target\installer\$setupArm", "target\msix\$msix" .
-          Compress-Archive -Path traypulse-toolkit.exe, README.md, CHANGELOG.md -DestinationPath $zip
+          Compress-Archive -Path traypulse-toolkit.exe, target\release\traypulse-processes.exe, README.md, CHANGELOG.md -DestinationPath $zip
           # The zip keeps the plain exe name, so a portable copy looks the same on both.
           New-Item -ItemType Directory arm64 | Out-Null
-          Copy-Item target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe, README.md, CHANGELOG.md arm64
+          Copy-Item target\aarch64-pc-windows-msvc\release\traypulse-toolkit.exe, target\aarch64-pc-windows-msvc\release\traypulse-processes.exe, README.md, CHANGELOG.md arm64
           Compress-Archive -Path arm64\* -DestinationPath $zipArm
           $files = $setup, $setupArm, 'traypulse-toolkit.exe', 'traypulse-toolkit-arm64.exe', $zip, $zipArm, $msix
           Get-FileHash $files -Algorithm SHA256 |

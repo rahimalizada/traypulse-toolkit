@@ -13,12 +13,25 @@ on while you are away from it, all on about 1.5 MB of memory.
   different.
 - **Colour**: each icon takes the colour of its current level.
 - **Tooltip**: `Memory 61%` or `CPU 23%`.
-- **Left-click**: opens Task Manager, or brings it to the front if it is
-  already open, hidden or minimized.
-- **Right-click**: Keep monitor on, Turn off monitor (both below) and Quit
+- **Left-click** opens Processes or brings its window to the front. With the
+  standalone tray exe alone, it opens Windows Task Manager.
+- **Right-click** offers Windows Task Manager, Keep monitor on, Turn off monitor (both below) and Quit
   TrayPulse Toolkit. On CPUs
   with more than one core type (performance, efficiency, low-power efficiency),
   also choose which types the CPU icon counts.
+
+## Processes
+
+The installer, Store package and portable zips include `traypulse-processes.exe`.
+It runs only while its window is open. Closing the window stops sampling and
+leaves the lightweight tray app running.
+
+Search by name or process ID (Ctrl+F), click a column to sort each group,
+or select a process to see its details. Click it again to see the PC summary.
+The charts keep the latest 60 readings in memory. Disk and network charts
+show system activity. The I/O columns include all reads and writes attributed
+to a process, including non-disk I/O. GPU usage shows the busiest engine.
+A dash means a reading is unavailable or still warming up.
 
 ## Keep monitor on
 
@@ -170,6 +183,7 @@ once, and a running exe cannot be overwritten.
 | Git | getting the code | `winget install Git.Git` |
 | Rust (rustup) | every build | `winget install Rustlang.Rustup` |
 | A C toolchain | the app icon and version info in the exe; with MSVC also the linker | GNU or MSVC, below |
+| Windows SDK with `fxc.exe` | GPUI Kit shaders in Processes | Visual Studio Installer → Windows SDK |
 | Inno Setup 6 | the setup exe (optional) | `winget install JRSoftware.InnoSetup` |
 
 Open a new terminal after installing, so the new commands are on `PATH`.
@@ -218,7 +232,8 @@ cargo build --release
 .\target\release\traypulse-toolkit.exe
 ```
 
-The program is the single file `target\release\traypulse-toolkit.exe`. Copy it
+Keep `traypulse-toolkit.exe` and `traypulse-processes.exe` together. To build only
+the tray app without GPUI Kit, use `cargo build --release -p traypulse-toolkit`. Copy the tray app
 anywhere you like before first use (see [Tray order](#tray-order) for why
 before first use).
 

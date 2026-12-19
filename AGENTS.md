@@ -5,6 +5,8 @@ Read [README.md](README.md) first for what the app does.
 
 ## The project
 
+- The optional Processes window lives in `processes/`, a separate GPUI Kit
+  executable. Its dependencies and sampling stay out of the tray app.
 - One small Windows tray app: memory and CPU usage as two tray icons, and a
   badge above the taskbar while Keep monitor on is on.
 - Three source files for the app. Add another only when one clearly stops being
@@ -26,7 +28,7 @@ Read [README.md](README.md) first for what the app does.
   Without one the build still succeeds, with a warning and no icon.
 - Goal above all: smallest binary, lowest memory, near-zero idle CPU.
 
-## Rules
+## Rules for the resident tray app
 
 - **No new runtime dependencies.** The exe uses only `windows-sys`; the one
   build dependency, `embed-resource`, runs at build time and adds nothing to
@@ -92,7 +94,7 @@ real icon size on light and dark backgrounds, and one percentage slider that
 drives both icons, in the window and in the tray. Not documented in the README.
 
 ```powershell
-cargo run --release --features preview --target-dir target\preview
+cargo run --release -p traypulse-toolkit --features preview --target-dir target\preview
 ```
 
 The separate target folder lets it build while the normal app is running.
