@@ -1,5 +1,5 @@
 use std::{
-  collections::{HashMap, HashSet},
+  collections::HashMap,
   mem::{size_of, zeroed},
   ptr::{null, null_mut},
   time::Instant,
@@ -20,6 +20,19 @@ use windows_sys::{
 #[derive(Default)]
 pub struct Process {
   pub name: String,
+  pub icon: Option<std::sync::Arc<Icon>>,
+  pub extra: std::sync::Arc<super::info::Extra>,
+  pub parent: u32,
+  pub session: u32,
+  pub user: std::sync::Arc<str>,
+  pub image: std::sync::Arc<str>,
+  pub windows: Vec<(usize, String)>,
+  pub services: String,
+  pub engine: String,
+  pub stats: [f64; 32],
+  pub suspended: bool,
+  pub runtime: f64,
+  pub children: u32,
   pub pid: u32,
   pub app: bool,
   pub threads: u32,
@@ -28,6 +41,7 @@ pub struct Process {
   pub memory: f64,
   pub read: f64,
   pub write: f64,
+  pub video: [Option<f64>; 2],
   pub gpu: Option<f64>,
   pub started: i64,
 }
@@ -84,7 +98,15 @@ unsafe extern "system" fn visible(hwnd: HWND, param: LPARAM) -> BOOL {
   {
     let mut pid = 0;
     GetWindowThreadProcessId(hwnd, &mut pid);
-    (*(param as *mut HashSet<u32>)).insert(pid);
+    let mut title = [0u16; 512];
+    let n = GetWindowTextW(hwnd, title.as_mut_ptr(), 512);
+    (*(param as *mut HashMap<u32, Vec<(usize, String)>>))
+      .entry(pid)
+      .or_default()
+      .push((
+        hwnd as usize,
+        String::from_utf16_lossy(&title[..n as usize]),
+      ));
   }
   1
 }
@@ -134,9 +156,17 @@ fn instances(counter: isize, buf: &mut Vec<u64>, active_only: bool) -> Option<Ve
 
 #[derive(Default)]
 pub struct Monitor {
+  icons: HashMap<std::sync::Arc<str>, std::sync::Arc<Icon>>,
   query: isize,
   counters: [isize; 3],
-  previous: HashMap<(u32, i64), [i64; 3]>,
+  previous: HashMap<(u32, i64), [i64; 12]>,
+  extras: HashMap<(u32, i64), std::sync::Arc<super::info::Extra>>,
+  video: [isize; 2],
+  metadata: Option<Instant>,
+  services: HashMap<u32, String>,
+  users: HashMap<u32, std::sync::Arc<str>>,
+  mask: u64,
+  images: HashMap<(u32, i64), std::sync::Arc<str>>,
   last: Option<Instant>,
   buf: Vec<u64>,
 }
@@ -168,9 +198,43 @@ impl Monitor {
     m
   }
 
-  pub fn sample(&mut self) -> Option<Sample> {
+  pub fn sample(&mut self, mask: u64) -> Option<Sample> {
+    if self.mask != mask {
+      self.extras.clear();
+      self.mask = mask;
+      if self.query != 0 {
+        for (j, path) in [
+          w!("\\GPU Process Memory(*)\\Dedicated Usage"),
+          w!("\\GPU Process Memory(*)\\Shared Usage"),
+        ]
+        .iter()
+        .enumerate()
+        {
+          let counter = &mut self.video[j];
+          unsafe {
+            if mask & (1 << (61 + j)) != 0 {
+              if *counter == 0 {
+                PdhAddEnglishCounterW(self.query, *path, 0, counter);
+              }
+            } else if *counter != 0 {
+              PdhRemoveCounter(*counter);
+              *counter = 0;
+            }
+          }
+        }
+      }
+    }
     let mut result = Sample::default();
-    let mut apps = HashSet::<u32>::new();
+    let mut apps = HashMap::<u32, Vec<(usize, String)>>::new();
+    if self.metadata.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+      self.services = super::info::services();
+      self.users.clear();
+      self.metadata = Some(Instant::now());
+      if mask & ((3 << 54) | (1 << 63)) != 0 {
+        self.extras.clear();
+      }
+    }
+    let now_ticks = super::info::now();
     unsafe {
       EnumWindows(Some(visible), &mut apps as *mut _ as isize);
       let mut mem: MEMORYSTATUSEX = zeroed();
@@ -227,21 +291,156 @@ impl Monitor {
         // and kernel times in 100 ns units. The final IO counters are bytes.
         let time = |i| i64::from_ne_bytes(p.Reserved1[i..i + 8].try_into().unwrap());
         let started = time(24);
-        let totals = [time(32) + time(40), p.Reserved7[3], p.Reserved7[4]];
+        let threads = unsafe {
+          std::slice::from_raw_parts(
+            (p as *const SYSTEM_PROCESS_INFORMATION)
+              .add(1)
+              .cast::<windows_sys::Win32::System::WindowsProgramming::SYSTEM_THREAD_INFORMATION>(),
+            p.NumberOfThreads as usize,
+          )
+        };
+        let switches: i64 = threads.iter().map(|t| i64::from(t.Reserved3)).sum();
+        let hard = u32::from_ne_bytes(p.Reserved1[8..12].try_into().unwrap());
+        let peak = u32::from_ne_bytes(p.Reserved1[12..16].try_into().unwrap());
+        let totals = [
+          time(32) + time(40),
+          p.Reserved7[3],
+          p.Reserved7[4],
+          time(32),
+          time(40),
+          i64::from(p.Reserved4),
+          i64::from(hard),
+          switches,
+          p.Reserved7[5],
+          p.Reserved7[0],
+          p.Reserved7[1],
+          p.Reserved7[2],
+        ];
         let key = (pid, started);
         let old = self.previous.get(&key).unwrap_or(&totals);
         let rate = |i: usize| (totals[i] - old[i]).max(0) as f64 / seconds;
+        let image = self
+          .images
+          .entry(key)
+          .or_insert_with(|| path(pid).unwrap_or_default().into())
+          .clone();
+        let extra = self
+          .extras
+          .entry(key)
+          .or_insert_with(|| {
+            let browser = matches!(
+              name.to_ascii_lowercase().as_str(),
+              "chrome.exe"
+                | "msedge.exe"
+                | "firefox.exe"
+                | "brave.exe"
+                | "msedgewebview2.exe"
+                | "opera.exe"
+                | "vivaldi.exe"
+            );
+            let mut e =
+              super::info::extra(key, &image, if browser { mask | (1 << 60) } else { mask });
+            if browser {
+              e.role = super::info::role(&e.command);
+              if mask & (1 << 60) == 0 {
+                e.command = String::new();
+              }
+            }
+            e.into()
+          })
+          .clone();
+        let icon = if apps.contains_key(&pid) && !image.is_empty() && !image.starts_with("\\\\") {
+          Some(
+            self
+              .icons
+              .entry(image.clone())
+              .or_insert_with(|| {
+                let mut small = null_mut();
+                unsafe {
+                  PrivateExtractIconsW(
+                    super::info::wide(&image).as_ptr(),
+                    0,
+                    16,
+                    16,
+                    &mut small,
+                    null_mut(),
+                    1,
+                    0,
+                  );
+                }
+                Icon(small as usize).into()
+              })
+              .clone(),
+          )
+        } else {
+          None
+        };
         result.rows.push(Process {
+          extra,
+          icon,
           name,
           pid,
           started,
-          app: apps.contains(&pid),
+          app: apps.contains_key(&pid),
+          windows: apps.remove(&pid).unwrap_or_default(),
+          services: self.services.get(&pid).cloned().unwrap_or_default(),
+          image,
+          user: self
+            .users
+            .entry(p.SessionId)
+            .or_insert_with(|| super::info::session(p.SessionId))
+            .clone(),
+          parent: p.Reserved2 as u32,
+          session: p.SessionId,
+          children: 0,
+          engine: String::new(),
+          runtime: (now_ticks - started).max(0) as f64 / 1e7,
+          suspended: !threads.is_empty()
+            && threads
+              .iter()
+              .all(|t| t.ThreadState == 5 && matches!(t.WaitReason, 5 | 12)),
+
+          stats: [
+            p.BasePriority as f64,
+            peak as f64,
+            totals[0] as f64 / 1e7,
+            time(32) as f64 / 1e7,
+            time(40) as f64 / 1e7,
+            rate(3) / 1e5 / cores,
+            rate(4) / 1e5 / cores,
+            time(0) as f64,
+            (p.WorkingSetSize as i64 - time(0)).max(0) as f64,
+            p.PeakWorkingSetSize as f64,
+            p.PagefileUsage as f64,
+            p.PeakPagefileUsage as f64,
+            p.VirtualSize as f64,
+            p.PeakVirtualSize as f64,
+            p.QuotaPagedPoolUsage as f64,
+            p.QuotaNonPagedPoolUsage as f64,
+            p.Reserved4 as f64,
+            rate(5),
+            hard as f64,
+            rate(6),
+            switches as f64,
+            rate(7),
+            rate(8),
+            p.Reserved7[3] as f64,
+            p.Reserved7[4] as f64,
+            p.Reserved7[5] as f64,
+            rate(9),
+            rate(10),
+            rate(11),
+            p.Reserved7[0] as f64,
+            p.Reserved7[1] as f64,
+            p.Reserved7[2] as f64,
+          ],
           threads: p.NumberOfThreads,
           handles: p.HandleCount,
           cpu: rate(0) / 100_000. / cores,
           memory: p.WorkingSetSize as f64,
           read: rate(1),
           write: rate(2),
+          video: [None; 2],
           gpu: None,
         });
         next.insert(key, totals);
@@ -254,7 +453,25 @@ impl Monitor {
     if !self.previous.is_empty() {
       result.values[0] = Some(result.rows.iter().map(|p| p.cpu).sum::<f64>().min(100.));
     }
+    self.extras.retain(|key, _| next.contains_key(key));
+    self
+      .icons
+      .retain(|_, icon| std::sync::Arc::strong_count(icon) > 1);
+    self.images.retain(|key, _| next.contains_key(key));
     self.previous = next;
+    let parents: HashMap<_, _> = result
+      .rows
+      .iter()
+      .enumerate()
+      .map(|(i, p)| (p.pid, i))
+      .collect();
+    for n in 0..result.rows.len() {
+      if let Some(&i) = parents.get(&result.rows[n].parent) {
+        if i != n && result.rows[i].started <= result.rows[n].started {
+          result.rows[i].children += 1;
+        }
+      }
+    }
     if self.query != 0 && unsafe { PdhCollectQueryData(self.query) } == 0 {
       // Process names and times have been copied out, so PDH can reuse the snapshot buffer.
       result.values[2] = instances(self.counters[0], &mut self.buf, false).and_then(|items| {
@@ -265,21 +482,45 @@ impl Monitor {
       });
       result.values[3] = instances(self.counters[1], &mut self.buf, false)
         .map(|items| items.iter().map(|(_, v)| v).sum());
+      for (j, &counter) in self.video.iter().enumerate() {
+        if counter == 0 {
+          continue;
+        }
+        if let Some(items) = instances(counter, &mut self.buf, true) {
+          for p in &mut result.rows {
+            p.video[j] = Some(0.);
+          }
+          for (name, value) in items {
+            if let Some(i) = name
+              .strip_prefix("pid_")
+              .and_then(|s| s.split_once('_'))
+              .and_then(|(pid, _)| pid.parse::<u32>().ok())
+              .and_then(|pid| parents.get(&pid))
+            {
+              *result.rows[*i].video[j].get_or_insert(0.) += value;
+            }
+          }
+        }
+      }
       if let Some(items) = instances(self.counters[2], &mut self.buf, true) {
         let mut engines = HashMap::new();
-        let mut usage = HashMap::<u32, f64>::new();
+        let mut usage = HashMap::<u32, (f64, &str)>::new();
         for (name, value) in &items {
           if let Some((pid, engine)) = name.strip_prefix("pid_").and_then(|s| s.split_once('_')) {
             *engines.entry(engine).or_insert(0.) += value;
             if let Ok(pid) = pid.parse::<u32>() {
               let peak = usage.entry(pid).or_default();
-              *peak = peak.max(*value);
+              if *value > peak.0 {
+                *peak = (*value, engine.rsplit("_engtype_").next().unwrap_or(engine));
+              }
             }
           }
         }
         result.values[4] = Some(engines.into_values().fold(0., f64::max).min(100.));
         for row in &mut result.rows {
-          row.gpu = Some(*usage.get(&row.pid).unwrap_or(&0.));
+          let (percent, engine) = usage.get(&row.pid).copied().unwrap_or_default();
+          row.gpu = Some(percent);
+          row.engine = engine.into();
         }
       }
     }
@@ -293,10 +534,10 @@ mod tests {
   #[test]
   fn samples_own_process() {
     let mut monitor = Monitor::new();
-    let first = monitor.sample().unwrap();
+    let first = monitor.sample(0).unwrap();
     assert!(first.total > 0.);
     assert!(first.values[0].is_none());
-    let second = monitor.sample().unwrap();
+    let second = monitor.sample(0).unwrap();
     let me = second
       .rows
       .iter()
@@ -304,5 +545,21 @@ mod tests {
       .unwrap();
     assert!(me.memory > 0. && me.threads > 0 && me.started > 0);
     assert!(second.values[0].is_some());
+    assert!(super::super::info::open((me.pid, me.started + 1), 0).is_none());
+    assert!(super::super::info::open((me.pid, me.started), 0).is_some());
+    let expanded = monitor.sample(7 << 61).unwrap();
+    assert!(expanded.rows.iter().any(|p| p.pid == me.pid));
+    monitor.sample(0).unwrap();
+    assert_eq!(monitor.video, [0, 0]);
+  }
+}
+pub struct Icon(pub usize);
+impl Drop for Icon {
+  fn drop(&mut self) {
+    if self.0 != 0 {
+      unsafe {
+        DestroyIcon(self.0 as HICON);
+      }
+    }
   }
 }

@@ -1,6 +1,10 @@
 #![windows_subsystem = "windows"]
 
+mod browser;
 mod draw;
+mod info;
+mod tools;
+use browser::{Browser, Row, LABELS, MODES};
 mod sample;
 
 use sample::{Monitor, Process, Sample};
@@ -22,6 +26,8 @@ use windows_sys::{
 };
 
 const READY: u32 = WM_APP + 1;
+const OWNER: u32 = WM_APP + 3;
+const MORE_OWNERS: u32 = OWNER + 1;
 const FILTER: u32 = WM_APP + 2;
 const HEADER: i32 = 171;
 const TOP: i32 = 213;
@@ -44,53 +50,22 @@ fn values(p: &Process) -> [f64; 7] {
   ]
 }
 
-fn sorted(sample: &Sample, query: &str, sort: usize, desc: bool) -> [Vec<usize>; 2] {
-  let mut groups = [vec![], vec![]];
-  let query = query.trim().to_lowercase();
-  for (index, p) in sample.rows.iter().enumerate() {
-    if query.is_empty()
-      || p.name.to_lowercase().contains(&query)
-      || p.pid.to_string().contains(&query)
-    {
-      groups[usize::from(!p.app)].push(index);
-    }
-  }
-  for group in &mut groups {
-    group.sort_unstable_by(|a, b| {
-      let (a, b) = (&sample.rows[*a], &sample.rows[*b]);
-      let order = if sort == 0 {
-        a.name
-          .bytes()
-          .map(|b| b.to_ascii_lowercase())
-          .cmp(b.name.bytes().map(|b| b.to_ascii_lowercase()))
-      } else {
-        values(a)[sort].total_cmp(&values(b)[sort])
-      };
-      (if desc { order.reverse() } else { order }).then(a.pid.cmp(&b.pid))
-    });
-  }
-  groups
-}
-
-#[derive(Clone, Copy)]
-enum Row {
-  Group(usize),
-  Item(usize),
-}
-
 #[derive(Default)]
 struct View {
+  browser: Browser,
   sample: Sample,
   history: VecDeque<[Option<f64>; 5]>,
+  tracked: Option<browser::Key>,
+  trend: VecDeque<[f64; 2]>,
   query: String,
   sort: usize,
   desc: bool,
-  collapsed: [bool; 2],
+
   rows: Vec<Row>,
-  counts: [usize; 2],
-  sums: [[f64; 7]; 2],
+  counts: [usize; 3],
+  sums: [[f64; 7]; 3],
   selected: Option<(u32, i64)>,
-  path: Option<String>,
+
   processor: String,
   first: i32,
   side_offset: i32,
@@ -106,13 +81,33 @@ impl View {
         self.history.pop_front();
       }
       self.history.push_back(sample.values);
+      self.browser.observe(&sample);
       self.sample = sample;
       if self.selected.is_some() && self.selection().is_none() {
         self.side_offset = 0;
         self.selected = None;
-        self.path = None;
+        self.selected = self
+          .browser
+          .marks
+          .iter()
+          .find(|&&key| self.sample.rows.iter().any(|p| p.key() == key))
+          .copied();
       }
       self.rebuild();
+      let key = self.selected.filter(|_| self.browser.marks.len() == 1);
+      if key != self.tracked {
+        self.trend.clear();
+        self.tracked = key;
+      }
+      if let Some(values) = key
+        .and_then(|_| self.selection())
+        .map(|p| [p.cpu, p.memory])
+      {
+        if self.trend.len() == 60 {
+          self.trend.pop_front();
+        }
+        self.trend.push_back(values);
+      }
     }
   }
 
@@ -121,35 +116,16 @@ impl View {
     self.sample.rows.iter().find(|p| (p.pid, p.started) == key)
   }
 
-  fn rebuild(&mut self) {
-    self.rows.clear();
-    self.sums = [[0.; 7]; 2];
-    for (i, group) in sorted(&self.sample, &self.query, self.sort, self.desc)
-      .into_iter()
-      .enumerate()
-    {
-      self.counts[i] = group.len();
-      if group.is_empty() {
-        continue;
-      }
-      self.rows.push(Row::Group(i));
-      for n in group {
-        for (sum, value) in self.sums[i].iter_mut().zip(values(&self.sample.rows[n])) {
-          *sum += value;
-        }
-        if !self.collapsed[i] {
-          self.rows.push(Row::Item(n));
-        }
-      }
-    }
-  }
-
   fn click(&mut self, layout: Layout, x: i32, y: i32) {
     if x < MARGIN || x >= layout.end {
       return;
     }
     if (HEADER..TOP).contains(&y) {
       let index = (0..7).find(|&i| x < layout.column(i + 1)).unwrap_or(6);
+      let Some(index) = self.browser.visible(index) else {
+        return;
+      };
+      self.browser.hold.clear();
       self.desc = if index == self.sort {
         !self.desc
       } else {
@@ -165,16 +141,38 @@ impl View {
         .copied()
       {
         Some(Row::Group(i)) => {
-          self.collapsed[i] = !self.collapsed[i];
+          let g = &self.browser.groups[i];
+          if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
+            for &n in &g.members {
+              self.browser.marks.insert(self.sample.rows[n].key());
+            }
+            self.selected = self.browser.marks.iter().next().copied();
+            self.hidden = false;
+            return;
+          }
+          if !self.browser.folded.remove(&g.id) {
+            self.browser.folded.insert(g.id.clone());
+          }
           self.rebuild();
         }
-        Some(Row::Item(i)) => {
+        Some(Row::Item(i, depth, child)) if x < MARGIN + 34 + (depth as i32 * 14).min(90) => {
           let p = &self.sample.rows[i];
-          let key = (p.pid, p.started);
-          self.selected = (self.selected != Some(key)).then_some(key);
-          self.path = self.selected.and_then(|(pid, _)| sample::path(pid));
-          self.side_offset = 0;
-          self.hidden = false;
+          let set = if child {
+            &mut self.browser.closed
+          } else {
+            &mut self.browser.windows
+          };
+          if !set.remove(&p.key()) {
+            set.insert(p.key());
+          }
+          self.rebuild();
+        }
+        Some(_) => {
+          self.select(
+            (self.first + (y - TOP) / ROW) as usize,
+            unsafe { GetKeyState(VK_CONTROL as i32) } < 0,
+            unsafe { GetKeyState(VK_SHIFT as i32) } < 0,
+          );
         }
         None => {}
       }
@@ -188,6 +186,8 @@ struct Layout {
   height: i32,
   end: i32,
   side: bool,
+  panel: i32,
+  widths: [i32; 7],
 }
 
 impl Layout {
@@ -197,7 +197,30 @@ impl Layout {
       width,
       height,
       side,
+      panel: PANEL,
+      widths: WIDTH,
       end: width - MARGIN - BAR - if side { PANEL } else { 0 },
+    }
+  }
+  fn configure(&mut self, b: &Browser) {
+    if self.side && b.panel > 0 {
+      self.panel = b.panel.clamp(226, (self.width - 755).max(226));
+      self.end = self.width - MARGIN - BAR - self.panel;
+    }
+    let mut space = self.end - MARGIN - 180;
+    for (slot, cell) in self.widths.iter_mut().enumerate().skip(1) {
+      let Some(field) = b.visible(slot) else {
+        *cell = 0;
+        continue;
+      };
+      let auto = match field {
+        47..=51 | 57..=60 => 180,
+        1..=6 => WIDTH[field],
+        _ => ((LABELS[field].len() as i32) * 7 + 30).max(96),
+      };
+      let width = b.widths.get(&field).copied().unwrap_or(auto);
+      *cell = if space >= 58 { width.min(space) } else { 0 };
+      space -= *cell;
     }
   }
   fn page(self) -> i32 {
@@ -207,7 +230,7 @@ impl Layout {
     if i == 0 {
       MARGIN
     } else {
-      self.end - WIDTH[i..].iter().sum::<i32>()
+      self.end - self.widths[i..].iter().sum::<i32>()
     }
   }
 }
@@ -225,10 +248,11 @@ struct Window {
   layout: Layout,
   view: View,
   paint: draw::Painter,
-  request: SyncSender<()>,
+  request: SyncSender<u64>,
   reply: Receiver<Option<Sample>>,
   busy: bool,
   wheel: i32,
+  drag: Option<(usize, i32, bool)>,
 }
 
 impl Window {
@@ -257,8 +281,8 @@ impl Window {
     let target = hwnd as usize;
     std::thread::spawn(move || {
       let mut monitor = Monitor::new();
-      while requests.recv().is_ok() {
-        if results.send(monitor.sample()).is_err() {
+      while let Ok(mask) = requests.recv() {
+        if results.send(monitor.sample(mask)).is_err() {
           break;
         }
         PostMessageW(target as HWND, READY, 0, 0);
@@ -273,6 +297,7 @@ impl Window {
       layout: Layout::default(),
       view: View {
         processor: sample::processor_name(),
+        browser: tools::load(),
         ..Default::default()
       },
       paint: draw::Painter::new(dpi),
@@ -280,6 +305,7 @@ impl Window {
       reply,
       busy: false,
       wheel: 0,
+      drag: None,
     };
     window.resize(hwnd);
     SetTimer(hwnd, 1, 1000, None);
@@ -289,7 +315,17 @@ impl Window {
 
   fn tick(&mut self) {
     if !self.busy {
-      self.busy = self.request.try_send(()).is_ok();
+      self.busy = self
+        .request
+        .try_send(
+          self
+            .view
+            .browser
+            .fields()
+            .filter(|&n| n < 64)
+            .fold(0, |mask, n| mask | (1u64 << n)),
+        )
+        .is_ok();
     }
   }
 
@@ -302,11 +338,12 @@ impl Window {
       self.paint = draw::Painter::new(dpi);
     }
     let px = |v| scale(v, dpi);
-    let l = Layout::new(
+    let mut l = Layout::new(
       rect.right * 96 / dpi,
       rect.bottom * 96 / dpi,
       self.view.hidden,
     );
+    l.configure(&self.view.browser);
     self.layout = l;
     self.paint.resize(rect.right);
     for control in [self.edit, self.button] {
@@ -391,7 +428,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     }
     WM_DESTROY => {
       KillTimer(hwnd, 1);
-      APP.with(|a| a.borrow_mut().take());
+      APP.with(|a| {
+        if let Ok(mut state) = a.try_borrow_mut() {
+          state.take();
+        }
+      });
       PostQuitMessage(0);
       return 0;
     }
@@ -428,7 +469,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     WM_LBUTTONDOWN => {
       SetFocus(hwnd);
     }
-    WM_SIZE | WM_TIMER | READY | WM_APP | FILTER | WM_PAINT | WM_VSCROLL | WM_MOUSEWHEEL
+    OWNER | MORE_OWNERS | WM_LBUTTONUP | WM_MOUSEHWHEEL | WM_CONTEXTMENU | WM_DROPFILES
+    | WM_SIZE | WM_TIMER | READY | WM_APP | FILTER | WM_PAINT | WM_VSCROLL | WM_MOUSEWHEEL
     | WM_KEYDOWN | WM_SETTINGCHANGE | WM_CTLCOLOREDIT => {}
     _ => return DefWindowProcW(hwnd, msg, wp, lp),
   }
@@ -446,12 +488,62 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       }
       WM_SIZE => {
         win.resize(hwnd);
-        SetTimer(hwnd, 1, 1000, None);
+        SetTimer(hwnd, 1, tools::PACE[win.view.browser.interval], None);
       }
-      WM_TIMER if IsIconic(hwnd) == 0 => win.tick(),
+      WM_TIMER if wp == 2 => {
+        KillTimer(hwnd, 2);
+        tools::pick(win);
+        win.resize(hwnd);
+      }
+      WM_TIMER if IsIconic(hwnd) == 0 => {
+        if win.busy {
+          if let Ok(sample) = win.reply.try_recv() {
+            win.busy = false;
+            win.view.refresh(sample);
+            win.update(hwnd);
+          }
+        }
+        if !win.view.browser.paused {
+          win.tick();
+        }
+      }
+      WM_DROPFILES => tools::drop_files(hwnd, wp),
+      OWNER | MORE_OWNERS => {
+        tools::owner(win, (wp as u32, lp as i64), msg == OWNER);
+        win.resize(hwnd);
+      }
+      WM_CONTEXTMENU => {
+        let mut pt = POINT {
+          x: lp as i16 as i32,
+          y: (lp >> 16) as i16 as i32,
+        };
+        ScreenToClient(hwnd, &mut pt);
+        let y = logical(pt.y);
+        let x = logical(pt.x);
+        let index = (win.view.first + (y - TOP) / ROW) as usize;
+        if y >= TOP
+          && x < win.layout.end
+          && win
+            .view
+            .rows
+            .get(index)
+            .and_then(|r| r.index())
+            .is_some_and(|i| {
+              !win
+                .view
+                .browser
+                .marks
+                .contains(&win.view.sample.rows[i].key())
+            })
+        {
+          win.view.selected = None;
+          win.view.select(index, false, false);
+        }
+        tools::menu(hwnd, win, if (HEADER..TOP).contains(&y) { 2 } else { 1 });
+      }
       READY => {
-        win.busy = false;
         if let Ok(sample) = win.reply.try_recv() {
+          win.busy = false;
           win.view.refresh(sample);
           win.update(hwnd);
         }
@@ -463,8 +555,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       FILTER => {
         let mut buf = vec![0u16; GetWindowTextLengthW(win.edit) as usize + 1];
         let len = GetWindowTextW(win.edit, buf.as_mut_ptr(), buf.len() as i32);
+        if win.view.query.is_empty() {
+          win.view.browser.saved_scroll = win.view.first;
+        }
         win.view.query = String::from_utf16_lossy(&buf[..len as usize]);
-        win.view.first = 0;
+        win.view.first = if win.view.query.is_empty() {
+          win.view.browser.saved_scroll
+        } else {
+          0
+        };
         win.view.rebuild();
         win.update(hwnd);
       }
@@ -472,7 +571,34 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         let x = logical(lp as i16 as i32);
         let y = logical((lp >> 16) as i16 as i32);
         let center = win.layout.width / 2;
-        if (10..44).contains(&y) && (center - 175..center + 175).contains(&x) {
+        if win.layout.side && (x - win.layout.end - BAR).abs() <= 6 && y >= HEADER {
+          win.drag = Some((0, x, true));
+          SetCapture(hwnd);
+          return 0;
+        }
+        if (HEADER..TOP).contains(&y) && x >= MARGIN && x < win.layout.end {
+          let edge =
+            (1..7).find(|&i| win.layout.widths[i] > 0 && (x - win.layout.column(i)).abs() <= 5);
+          let slot = edge
+            .or_else(|| (0..7).find(|&i| x < win.layout.column(i + 1)))
+            .unwrap_or(0);
+          win.drag = Some((slot, x, edge.is_some()));
+          SetCapture(hwnd);
+          return 0;
+        }
+        if y < 50 && (x < 170 || x > win.layout.width - 218) {
+          tools::menu(
+            hwnd,
+            win,
+            if x < 100 {
+              0
+            } else if x < 170 {
+              1
+            } else {
+              2
+            },
+          );
+        } else if (10..44).contains(&y) && (center - 175..center + 175).contains(&x) {
           if x > center + 114 {
             SetWindowTextW(win.edit, w!(""));
           }
@@ -487,11 +613,49 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           }
         }
       }
+      WM_LBUTTONUP => {
+        if let Some((slot, start, resize)) = win.drag.take() {
+          ReleaseCapture();
+          let x = logical(lp as i16 as i32);
+          let b = &mut win.view.browser;
+          if (x - start).abs() < 4 {
+            if !resize {
+              win.view.click(win.layout, start, HEADER);
+            }
+          } else {
+            if resize {
+              if slot == 0 {
+                b.panel = (win.layout.panel + start - x).clamp(226, 600);
+              } else if let Some(id) = b.visible(slot) {
+                b.widths
+                  .insert(id, (win.layout.widths[slot] + start - x).clamp(60, 520));
+              }
+            } else if slot > 0 {
+              if let Some(to) =
+                (1..7).find(|&i| x < win.layout.column(i + 1) && b.visible(i).is_some())
+              {
+                if b.columns.is_empty() {
+                  b.columns = (1..7).collect();
+                }
+                let id = b.columns.remove(b.offset + slot - 1);
+                b.columns.insert(b.offset + to - 1, id);
+              }
+            }
+            tools::persist(hwnd, b);
+          }
+          win.resize(hwnd);
+        }
+      }
+      WM_MOUSEHWHEEL => tools::command(hwnd, win, if (wp >> 16) as i16 > 0 { 32 } else { 31 }),
       WM_VSCROLL => {
         win.scroll((wp & 65535) as i32);
         win.update(hwnd);
       }
       WM_MOUSEWHEEL => {
+        if GetKeyState(VK_SHIFT as i32) < 0 {
+          tools::command(hwnd, win, if (wp >> 16) as i16 > 0 { 31 } else { 32 });
+          return 0;
+        }
         let mut point = POINT {
           x: lp as i16 as i32,
           y: (lp >> 16) as i16 as i32,
@@ -509,17 +673,47 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         win.update(hwnd);
       }
       WM_KEYDOWN => {
-        let code = match wp as u16 {
-          VK_UP => SB_LINEUP,
-          VK_DOWN => SB_LINEDOWN,
-          VK_PRIOR => SB_PAGEUP,
-          VK_NEXT => SB_PAGEDOWN,
-          VK_HOME => SB_TOP,
-          VK_END => SB_BOTTOM,
-          _ => return DefWindowProcW(hwnd, msg, wp, lp),
-        };
-        win.scroll(code);
-        win.update(hwnd);
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        match wp as u16 {
+          VK_A if ctrl => tools::command(hwnd, win, 14),
+          VK_C if ctrl => tools::command(hwnd, win, 20),
+          VK_F5 => win.tick(),
+          VK_SPACE => tools::command(hwnd, win, 12),
+          VK_UP | VK_DOWN => {
+            let v = &mut win.view;
+            let pos = v.rows.iter().position(|r| {
+              r.index()
+                .is_some_and(|i| Some(v.sample.rows[i].key()) == v.selected)
+            });
+            let next = if wp as u16 == VK_DOWN {
+              (pos.map_or(0, |n| n + 1)..v.rows.len()).find(|&n| v.rows[n].index().is_some())
+            } else {
+              (0..pos.unwrap_or(v.rows.len()))
+                .rev()
+                .find(|&n| v.rows[n].index().is_some())
+            };
+            if let Some(n) = next {
+              v.select(n, ctrl, GetKeyState(VK_SHIFT as i32) < 0);
+              v.first = v
+                .first
+                .clamp((n as i32 - win.layout.page() + 1).max(0), n as i32);
+              win.update(hwnd);
+            }
+          }
+          _ => {
+            let code = match wp as u16 {
+              VK_UP => SB_LINEUP,
+              VK_DOWN => SB_LINEDOWN,
+              VK_PRIOR => SB_PAGEUP,
+              VK_NEXT => SB_PAGEDOWN,
+              VK_HOME => SB_TOP,
+              VK_END => SB_BOTTOM,
+              _ => return DefWindowProcW(hwnd, msg, wp, lp),
+            };
+            win.scroll(code);
+            win.update(hwnd);
+          }
+        }
       }
       WM_SETTINGCHANGE => {
         win.paint.theme();
@@ -575,6 +769,7 @@ fn main() {
       null(),
     );
     if !hwnd.is_null() {
+      windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
       ShowWindow(hwnd, SW_SHOW);
       let edit = GetDlgItem(hwnd, 1);
       let mut msg: MSG = zeroed();
@@ -590,6 +785,18 @@ fn main() {
               SetWindowTextW(edit, w!(""));
               SetFocus(hwnd);
               continue;
+            }
+            VK_DOWN if msg.hwnd == edit => {
+              SetFocus(hwnd);
+              msg.hwnd = hwnd;
+            }
+            VK_A..=VK_Z | VK_0..=VK_9
+              if msg.hwnd != edit
+                && GetKeyState(VK_CONTROL as i32) >= 0
+                && GetKeyState(VK_MENU as i32) >= 0 =>
+            {
+              SetFocus(edit);
+              msg.hwnd = edit;
             }
             VK_TAB => {
               SetFocus(if msg.hwnd == edit {
@@ -612,7 +819,25 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-  use super::{sorted, Process, Sample};
+  use super::{Process, Sample};
+  fn sorted(sample: &mut Sample, query: &str, sort: usize, desc: bool) -> [Vec<usize>; 2] {
+    let mut v = super::View {
+      sample: std::mem::take(sample),
+      query: query.into(),
+      sort,
+      desc,
+      ..Default::default()
+    };
+    v.rebuild();
+    let mut groups = [vec![], vec![]];
+    for row in v.rows {
+      if let super::Row::Item(i, ..) = row {
+        groups[usize::from(!v.sample.rows[i].app)].push(i);
+      }
+    }
+    *sample = v.sample;
+    groups
+  }
   #[test]
   fn filter_and_sort_within_groups() {
     let mut sample = Sample::default();
@@ -624,9 +849,9 @@ mod tests {
         ..Default::default()
       });
     }
-    assert_eq!(sorted(&sample, "", 0, false), [vec![1, 0], vec![2]]);
-    assert_eq!(sorted(&sample, "2", 1, true), [vec![0, 1], vec![]]);
-    assert_eq!(sorted(&sample, " BETA ", 0, false), [vec![0], vec![2]]);
+    assert_eq!(sorted(&mut sample, "", 0, false), [vec![1, 0], vec![2]]);
+    assert_eq!(sorted(&mut sample, "2", 1, true), [vec![0], vec![]]);
+    assert_eq!(sorted(&mut sample, " BETA ", 0, false), [vec![0], vec![2]]);
   }
 
   #[test]

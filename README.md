@@ -26,9 +26,26 @@ The installer, Store package and portable zips include `traypulse-processes.exe`
 It uses native Windows controls and pauses sampling while minimized.
 Closing the window exits the companion and leaves the tray app running.
 
-Press Ctrl+F to search by name or process ID. Press Esc in the field to clear it.
-Click a column to sort each group. Select a process to see its details.
-Select it again to see the PC summary.
+Choose Apps, Tree, List or Users from the top left. Press Ctrl+F to search by
+name, PID prefix, window title, browser role, path, session user or service.
+Separate alternatives with `|`. Press Esc in the field to clear it.
+Click a heading to sort. Drag headings to reorder or drag their left edges to
+resize. Use Shift+wheel to page through columns. To filter the Columns menu,
+choose Search columns, type a keyword and reopen Columns.
+
+Select a process for details or select it again for the PC summary. Ctrl+click
+adds or removes a selection and Shift+click selects a range. Ctrl+click a
+group to add its members. Right-click for window controls, inspection, focus
+and confirmed process actions. Space pauses updates and F5 refreshes once.
+The column layout and executable focus list are saved under LocalAppData.
+Command lines can contain sensitive data. Check selected columns before
+copying rows or exporting CSV.
+
+Drop a file or folder to check owners reported by Windows Restart Manager.
+Folder checks cover up to 256 files at the top level. Retry repeats the check.
+Tools also opens Task Manager and Resource Monitor for deeper inspection.
+Growth alerts are local hints based on repeated increases or prolonged idle
+time with a missing parent. They never change a process automatically.
 The charts keep the latest 60 readings in memory. Disk and network charts
 show system activity. The I/O columns include all reads and writes attributed
 to a process, including non-disk I/O. GPU usage shows the busiest engine.

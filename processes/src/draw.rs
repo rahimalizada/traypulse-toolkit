@@ -8,16 +8,7 @@ const METRICS: [(&str, u32); 5] = [
   ("Network", 0x18ae74),
   ("GPU", 0xf14f87),
 ];
-const HEADERS: [&str; 7] = [
-  "Name",
-  "PID",
-  "CPU",
-  "Memory",
-  "I/O read",
-  "I/O write",
-  "GPU",
-];
-fn bytes(n: f64) -> String {
+pub(super) fn bytes(n: f64) -> String {
   if n >= 1073741824. {
     format!("{:.1} GB", n / 1073741824.)
   } else if n >= 1048576. {
@@ -29,7 +20,7 @@ fn bytes(n: f64) -> String {
   }
 }
 
-fn metric(i: usize, v: Option<f64>) -> String {
+pub(super) fn metric(i: usize, v: Option<f64>) -> String {
   match (i, v) {
     (_, None) => "—".into(),
     (0 | 4, Some(n)) => format!("{n:.0}%"),
@@ -120,6 +111,13 @@ impl Drop for Painter {
 }
 
 impl Painter {
+  pub unsafe fn measure(&self, s: &str) -> i32 {
+    SelectObject(self.dc, self.fonts[0]);
+    let text: Vec<_> = s.encode_utf16().take(256).collect();
+    let mut size = zeroed();
+    GetTextExtentPoint32W(self.dc, text.as_ptr(), text.len() as i32, &mut size);
+    size.cx * 96 / self.dpi
+  }
   pub unsafe fn new(dpi: i32) -> Self {
     let dc = CreateCompatibleDC(null_mut());
     SetBkMode(dc, TRANSPARENT as i32);
@@ -326,16 +324,29 @@ impl Painter {
         || "—".into(),
         |x| format!("{:.0}%", x * 100. / v.sample.total),
       ),
-      metric(2, Some(v.sums[0][4] + v.sums[1][4])),
-      metric(2, Some(v.sums[0][5] + v.sums[1][5])),
+      metric(2, Some(v.sums.iter().map(|s| s[4]).sum())),
+      metric(2, Some(v.sums.iter().map(|s| s[5]).sum())),
       metric(4, v.sample.values[4]),
     ];
-    for (i, label) in HEADERS.iter().enumerate() {
+    for i in 0..7 {
+      let Some(col) = v.browser.visible(i) else {
+        continue;
+      };
+      let label = LABELS[col];
       let x = l.column(i);
       let w = l.column(i + 1) - x;
+      if w == 0 {
+        continue;
+      }
       let align = if i == 0 { DT_LEFT } else { DT_RIGHT };
-      self.text(&totals[i], [x + 8, 2, w - 16, 20], 2, c.text, align);
-      let arrow = if i != v.sort {
+      self.text(
+        totals.get(col).map_or("", String::as_str),
+        [x + 8, 2, w - 16, 20],
+        2,
+        c.text,
+        align,
+      );
+      let arrow = if col != v.sort {
         ""
       } else if v.desc {
         " ↓"
@@ -357,7 +368,8 @@ impl Painter {
     let c = self.colors;
     match row {
       Row::Group(i) => {
-        let color = [0x218fe3, 0xcf4986][i];
+        let group = &v.browser.groups[i];
+        let color = [0x218fe3, 0xcf4986, 0x8865cd][v.sample.rows[group.members[0]].kind()];
         self.fill(
           MARGIN,
           0,
@@ -365,62 +377,129 @@ impl Painter {
           ROW + 1,
           blend(c.panel, color, 11),
         );
-        let arrow = if v.collapsed[i] { "›" } else { "⌄" };
-        let name = ["Apps", "Background processes"][i];
+        let arrow = if v.browser.folded.contains(&group.id) {
+          "›"
+        } else {
+          "⌄"
+        };
+        let name = &group.label;
         self.text(
-          &format!("{arrow}    {name}   {}", v.counts[i]),
+          &format!("{arrow}    {name}   {}", group.members.len()),
           [MARGIN + 9, 0, l.column(1) - MARGIN - 12, ROW],
           2,
           c.text,
           DT_LEFT,
         );
-        let t = v.sums[i];
-        for (col, text) in [
-          format!("{:.1}%", t[2]),
-          bytes(t[3]),
-          metric(2, Some(t[4])),
-          metric(2, Some(t[5])),
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (slot, &width) in l.widths.iter().enumerate().skip(1) {
+          if width == 0 {
+            continue;
+          }
+          let Some(col) = v.browser.visible(slot) else {
+            continue;
+          };
+          let total = match col {
+            2 => format!("{:.1}%", group.sum[2]),
+            3 => bytes(group.sum[3]),
+            4 | 5 => metric(2, Some(group.sum[col])),
+            64 => metric(
+              2,
+              Some(
+                group
+                  .members
+                  .iter()
+                  .map(|&i| v.sample.rows[i].number(64))
+                  .sum(),
+              ),
+            ),
+            9 | 10 | 11 | 14..=16 | 19 | 20 | 22 | 26..=43 => {
+              let n: f64 = group
+                .members
+                .iter()
+                .map(|&i| v.sample.rows[i].number(col))
+                .sum();
+              match col {
+                19 | 20 | 22 | 26 | 27 | 35..=37 => bytes(n),
+                14..=16 => format!("{n:.0}s"),
+                34 => metric(2, Some(n)),
+                _ => format!("{n:.0}"),
+              }
+            }
+            _ => continue,
+          };
           self.text(
-            text,
-            [l.column(col + 2) + 4, 0, WIDTH[col + 2] - 12, ROW],
+            &total,
+            [l.column(slot) + 3, 0, width - 11, ROW],
             1,
             c.muted,
             DT_RIGHT,
           );
         }
       }
-      Row::Item(i) => {
-        let p = &v.sample.rows[i];
-        let selected = v.selected == Some((p.pid, p.started));
-        if selected {
-          self.fill(MARGIN, 0, l.end - MARGIN, ROW, c.selected);
-        }
-        self.fill(
-          MARGIN + 20,
-          11,
-          7,
-          7,
-          if p.app { 0x268ee0 } else { 0x98a6ba },
-        );
+      Row::Window(i, j) => {
         self.text(
-          &p.name,
-          [MARGIN + 36, 0, l.column(1) - MARGIN - 41, ROW],
+          &format!("  ↳  {}", v.sample.rows[i].windows[j].1),
+          [MARGIN + 32, 0, l.end - MARGIN - 40, ROW],
           0,
-          c.text,
+          c.muted,
           DT_LEFT,
         );
-        let fields = [
-          p.pid.to_string(),
-          format!("{:.1}%", p.cpu),
-          bytes(p.memory),
-          metric(2, Some(p.read)),
-          metric(2, Some(p.write)),
-          metric(4, p.gpu),
-        ];
+      }
+      Row::Item(i, depth, child) => {
+        let p = &v.sample.rows[i];
+        let selected = v.browser.marks.contains(&p.key());
+        if selected {
+          self.fill(MARGIN, 0, l.end - MARGIN, ROW + 1, c.selected);
+        }
+        let start = MARGIN + 8 + (depth as i32 * 14).min(90);
+        let arrow = if child {
+          if v.browser.closed.contains(&p.key()) {
+            "›"
+          } else {
+            "⌄"
+          }
+        } else if !p.windows.is_empty() {
+          if v.browser.windows.contains(&p.key()) {
+            "⌄"
+          } else {
+            "›"
+          }
+        } else {
+          "·"
+        };
+        self.text(arrow, [start, 0, 15, ROW], 2, c.muted, DT_LEFT);
+        if let Some(icon) = p.icon.as_ref().filter(|i| i.0 != 0) {
+          DrawIconEx(
+            self.dc,
+            self.px(start + 11),
+            self.px(6),
+            icon.0 as HICON,
+            self.px(16),
+            self.px(16),
+            0,
+            null_mut(),
+            DI_NORMAL,
+          );
+        } else {
+          self.fill(
+            start + 16,
+            11,
+            7,
+            7,
+            if p.app { 0x268ee0 } else { 0x98a6ba },
+          );
+        }
+        let warn = v.browser.warnings.get(&p.key()).and_then(|t| t.alert);
+        self.text(
+          &if p.extra.role.is_empty() {
+            p.name.clone()
+          } else {
+            format!("{} · {}", p.name, p.extra.role)
+          },
+          [start + 30, 0, l.column(1) - start - 34, ROW],
+          0,
+          if warn.is_some() { 0xe88312 } else { c.text },
+          DT_LEFT,
+        );
         let heat = [
           0.,
           p.cpu / 20.,
@@ -429,16 +508,23 @@ impl Painter {
           p.write / 10485760.,
           p.gpu.unwrap_or(0.) / 30.,
         ];
-        for (index, text) in fields.iter().enumerate() {
-          let col = index + 1;
+        for (col, &width) in l.widths.iter().enumerate().skip(1) {
+          if width == 0 {
+            continue;
+          }
+          let Some(field) = v.browser.visible(col) else {
+            continue;
+          };
+          let text = p.field(field);
+          let index = field - 1;
           let x = l.column(col);
-          let alpha = (heat[index].clamp(0., 1.) * 43.) as u32;
+          let alpha = (heat.get(index).copied().unwrap_or(0.).clamp(0., 1.) * 43.) as u32;
           if !selected && alpha > 0 {
-            self.fill(x, 0, WIDTH[col], ROW, blend(c.panel, 0xeea132, alpha));
+            self.fill(x, 0, width, ROW, blend(c.panel, 0xeea132, alpha));
           }
           self.text(
-            text,
-            [x + 3, 0, WIDTH[col] - 11, ROW],
+            &text,
+            [x + 3, 0, width - 11, ROW],
             0,
             if col == 1 { c.muted } else { c.text },
             DT_RIGHT,
@@ -449,15 +535,45 @@ impl Painter {
   }
 
   unsafe fn sidebar(&mut self, out: HDC, l: Layout, v: &View) {
-    let (title, items) = if let Some(p) = v.selection() {
+    let (title, items) = if v.browser.marks.len() > 1 {
+      let mut sum = [0.; 7];
+      let mut threads = 0;
+      let mut handles = 0;
+      for p in &v.sample.rows {
+        if v.browser.marks.contains(&p.key()) {
+          for (a, b) in sum.iter_mut().zip(values(p)) {
+            *a += b;
+          }
+          threads += p.threads;
+          handles += p.handles;
+        }
+      }
+      (
+        format!("{} selected", v.browser.marks.len()),
+        vec![
+          ("CPU", format!("{:.1}%", sum[2])),
+          ("Working set", bytes(sum[3])),
+          ("Threads", threads.to_string()),
+          ("Handles", handles.to_string()),
+          ("I/O read", metric(2, Some(sum[4]))),
+          ("I/O write", metric(2, Some(sum[5]))),
+        ],
+      )
+    } else if let Some(p) = v.selection() {
       (
         p.name.clone(),
         vec![
           ("Process ID", p.pid.to_string()),
           (
-            "Location",
-            v.path.clone().unwrap_or_else(|| "Unavailable".into()),
+            "Trend",
+            v.browser
+              .warnings
+              .get(&p.key())
+              .and_then(|t| t.alert)
+              .unwrap_or("No growth alert")
+              .to_string(),
           ),
+          ("Location", p.field(47)),
           ("CPU", format!("{:.1}%", p.cpu)),
           ("Working set", bytes(p.memory)),
           ("Threads", p.threads.to_string()),
@@ -465,6 +581,14 @@ impl Painter {
           ("I/O read", metric(2, Some(p.read))),
           ("I/O write", metric(2, Some(p.write))),
           ("GPU", metric(4, p.gpu)),
+          ("Parent PID", p.field(7)),
+          ("Session user", p.field(48)),
+          ("Started", p.field(51)),
+          ("Services", p.field(50)),
+          ("Window", p.field(49)),
+          ("Base priority", p.field(12)),
+          ("Commit", p.field(22)),
+          ("CPU time", p.field(14)),
         ],
       )
     } else {
@@ -492,24 +616,24 @@ impl Painter {
       out,
       self.px(left),
       self.px(HEADER),
-      self.px(left + PANEL),
+      self.px(left + l.panel),
       self.px(bottom),
     );
     let mut y = HEADER;
     while y < bottom {
-      self.fill(left, 0, PANEL, 119, c.panel);
+      self.fill(left, 0, l.panel, 119, c.panel);
       self.fill(left, 0, 1, 119, c.line);
-      self.copy(out, left, y, PANEL, 118);
+      self.copy(out, left, y, l.panel, 118);
       y += 118;
     }
     let x = left + 15;
-    self.text(&title, [x, 0, PANEL - 30, 44], 4, c.text, DT_LEFT);
-    self.copy(out, x, HEADER, PANEL - 30, 44);
+    self.text(&title, [x, 0, l.panel - 30, 44], 4, c.text, DT_LEFT);
+    self.copy(out, x, HEADER, l.panel - 30, 44);
     IntersectClipRect(
       out,
       self.px(left),
       self.px(HEADER + 44),
-      self.px(left + PANEL),
+      self.px(left + l.panel),
       self.px(bottom),
     );
     let height = |label: &str| match label {
@@ -517,44 +641,64 @@ impl Painter {
       "Processor" => 72,
       _ => 52,
     };
-    let tips = if v.selected.is_none() { 72 } else { 0 };
+    let chart = v.selected.is_some() && v.selected == v.tracked && v.browser.marks.len() == 1;
+    let tips = if v.selected.is_none() || chart { 72 } else { 0 };
     self.detail_height = 54 + tips + items.iter().map(|(label, _)| height(label)).sum::<i32>();
     y = HEADER + 44
       - v
         .side_offset
         .min((self.detail_height - (bottom - HEADER)).max(0));
-    if tips > 0 {
-      self.fill(x, 0, PANEL - 30, 66, c.base);
+    if chart {
+      self.fill(x, 0, l.panel - 30, 66, c.base);
+      for (i, label) in ["CPU", "Memory"].iter().enumerate() {
+        let color = METRICS[i].1;
+        let top = i as i32 * 32;
+        self.text(label, [x + 5, top, 62, 32], 1, c.text, DT_LEFT);
+        let max = v.trend.iter().map(|t| t[i]).fold(1., f64::max);
+        let mut pts = [POINT { x: 0, y: 0 }; 60];
+        for (n, pt) in v.trend.iter().rev().enumerate() {
+          pts[n] = POINT {
+            x: self.px(x + l.panel - 36 - n as i32 * (l.panel - 106) / 59),
+            y: self.px(top + 28 - (24. * pt[i] / max) as i32),
+          };
+        }
+        SetDCPenColor(self.dc, rgb(color));
+        Polyline(self.dc, pts.as_ptr(), v.trend.len() as i32);
+      }
+      self.copy(out, x, y, l.panel - 30, 66);
+      y += tips;
+    } else if tips > 0 {
+      self.fill(x, 0, l.panel - 30, 66, c.base);
       self.text(
         "Select a process for details.",
-        [x + 10, 6, PANEL - 50, 25],
+        [x + 10, 6, l.panel - 50, 25],
         0,
         c.muted,
         DT_LEFT,
       );
       self.text(
         "Select it again to clear.",
-        [x + 10, 30, PANEL - 50, 25],
+        [x + 10, 30, l.panel - 50, 25],
         0,
         c.muted,
         DT_LEFT,
       );
-      self.copy(out, x, y, PANEL - 30, 66);
+      self.copy(out, x, y, l.panel - 30, 66);
       y += tips;
     }
     for (i, (label, value)) in items.iter().enumerate() {
       let h = height(label);
       if y + h > HEADER + 44 && y < bottom {
-        self.fill(x, 0, PANEL - 30, h + 1, c.panel);
+        self.fill(x, 0, l.panel - 30, h + 1, c.panel);
         self.fill(x, 11, 3, 30, METRICS[i % 5].1);
-        self.text(label, [x + 13, 4, PANEL - 45, 18], 1, c.muted, DT_LEFT);
+        self.text(label, [x + 13, 4, l.panel - 45, 18], 1, c.muted, DT_LEFT);
         SelectObject(self.dc, self.fonts[0]);
         SetTextColor(self.dc, rgb(c.text));
         let text: Vec<_> = value.encode_utf16().collect();
         let mut r = RECT {
           left: self.px(x + 13),
           top: self.px(23),
-          right: self.px(left + PANEL - 12),
+          right: self.px(left + l.panel - 12),
           bottom: self.px(h - 2),
         };
         DrawTextW(
@@ -564,7 +708,7 @@ impl Painter {
           &mut r,
           DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS,
         );
-        self.copy(out, x, y, PANEL - 30, h);
+        self.copy(out, x, y, l.panel - 30, h);
       }
       y += h;
     }
@@ -588,13 +732,27 @@ impl Painter {
       );
     }
     self.fill(0, 0, l.width + 1, 54, c.base);
-    self.text("Processes", [MARGIN + 8, 6, 110, 39], 2, c.text, DT_LEFT);
+    self.text(
+      &format!("{}  ▾", MODES[v.browser.mode]),
+      [MARGIN + 8, 6, 85, 39],
+      2,
+      c.text,
+      DT_LEFT,
+    );
+    self.text("Tools  ▾", [106, 6, 67, 39], 0, c.text, DT_LEFT);
+    self.text("Columns  ▾", [l.width - 216, 6, 88, 39], 0, c.text, DT_LEFT);
     self.fill(MARGIN + 5, 44, 76, 3, 0x1684ef);
-    self.fill(l.width / 2 - 175, 10, 350, 34, c.line);
+    self.fill(
+      l.width / 2 - 175,
+      10,
+      350,
+      34,
+      if v.query.is_empty() { c.line } else { 0x1684ef },
+    );
     self.fill(l.width / 2 - 174, 11, 348, 32, c.panel);
     self.text(
-      "Name or PID",
-      [l.width / 2 - 265, 10, 80, 34],
+      "Search",
+      [l.width / 2 - 232, 10, 53, 34],
       0,
       c.muted,
       DT_RIGHT,
@@ -653,10 +811,19 @@ impl Painter {
       DT_LEFT,
     );
     self.text(
-      if v.failed {
+      if v.browser.paused {
+        "Paused · F5 to refresh"
+      } else if !v.browser.hold.is_empty() {
+        "Sort order held"
+      } else if v.failed {
         "Update failed"
       } else {
-        "●  Updates every second"
+        [
+          "●  Updates every second",
+          "●  Every 2 seconds",
+          "●  Every 5 seconds",
+          "●  Every 500 ms",
+        ][v.browser.interval]
       },
       [l.width - 201, 0, 185, FOOT],
       1,
