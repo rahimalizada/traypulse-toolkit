@@ -79,6 +79,7 @@ const QUIT_CMD: usize = 1;
 const CORES_CMD: usize = 2; // plus the index in CORE_LABELS
 const TURN_OFF_CMD: usize = 100;
 const KEEP_ON_CMD: usize = 101;
+const TASK_MANAGER_CMD: usize = 102;
 const TURN_OFF_FLAG: &str = "--turn-off-monitor";
 // Puts back any saved power settings and exits: for the uninstaller.
 const RESTORE_FLAG: &str = "--restore-settings";
@@ -995,9 +996,16 @@ fn show_menu(hwnd: HWND) {
     });
     AppendMenuW(menu, MF_STRING, TURN_OFF_CMD, turn_off.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(
+      menu,
+      MF_STRING,
+      TASK_MANAGER_CMD,
+      wide("Windows Task Manager").as_ptr(),
+    );
     let label = wide("Quit TrayPulse Toolkit");
     AppendMenuW(menu, MF_STRING, QUIT_CMD, label.as_ptr());
     match pick(hwnd, menu) {
+      TASK_MANAGER_CMD => open_task_manager(hwnd),
       QUIT_CMD => {
         DestroyWindow(hwnd);
       }
@@ -1040,7 +1048,13 @@ fn start_turn_off_monitor(seconds: &str) {
   let Ok(exe) = std::env::current_exe() else {
     return;
   };
-  let mut command = wide(&format!("\"{}\" {TURN_OFF_FLAG} {seconds}", exe.display()));
+  start_process(wide(&format!(
+    "\"{}\" {TURN_OFF_FLAG} {seconds}",
+    exe.display()
+  )));
+}
+
+fn start_process(mut command: Vec<u16>) -> bool {
   unsafe {
     let startup = STARTUPINFOW {
       cb: size_of::<STARTUPINFOW>() as u32,
@@ -1063,6 +1077,27 @@ fn start_turn_off_monitor(seconds: &str) {
       CloseHandle(process.hThread);
       CloseHandle(process.hProcess);
     }
+    started != 0
+  }
+}
+
+/// Standalone tray downloads still work without the optional companion.
+fn open_processes(hwnd: HWND) {
+  unsafe {
+    let window = FindWindowW(null(), wide("TrayPulse Toolkit — Processes").as_ptr());
+    if !window.is_null() {
+      if IsIconic(window) != 0 {
+        ShowWindow(window, SW_RESTORE);
+      }
+      SetForegroundWindow(window);
+      return;
+    }
+  }
+  if !std::env::current_exe().is_ok_and(|path| {
+    let exe = path.with_file_name("traypulse-processes.exe");
+    start_process(wide(&format!("\"{}\"", exe.display())))
+  }) {
+    open_task_manager(hwnd);
   }
 }
 
@@ -1102,7 +1137,7 @@ unsafe extern "system" fn window_proc(
   match msg {
     WM_TIMER => refresh(hwnd),
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_RBUTTONUP => show_menu(hwnd),
-    WM_TRAY if (lparam as u32 & 0xFFFF) == WM_LBUTTONUP => open_task_manager(hwnd),
+    WM_TRAY if (lparam as u32 & 0xFFFF) == WM_LBUTTONUP => open_processes(hwnd),
     WM_BADGE if lparam as u32 == WM_RBUTTONUP => show_menu(hwnd),
     WM_BADGE if lparam as u32 == WM_LBUTTONUP => {
       end_keep_on(hwnd);

@@ -1,0 +1,296 @@
+use std::{
+  collections::{HashMap, HashSet},
+  mem::{size_of, zeroed},
+  ptr::{null, null_mut},
+  time::Instant,
+};
+use windows_sys::{
+  core::w,
+  Wdk::System::SystemInformation::*,
+  Win32::{
+    Foundation::*,
+    System::{
+      Performance::*, SystemInformation::*, Threading::*,
+      WindowsProgramming::SYSTEM_PROCESS_INFORMATION,
+    },
+    UI::WindowsAndMessaging::*,
+  },
+};
+
+#[derive(Default)]
+pub struct Process {
+  pub name: String,
+  pub pid: u32,
+  pub app: bool,
+  pub threads: u32,
+  pub handles: u32,
+  pub cpu: f64,
+  pub memory: f64,
+  pub read: f64,
+  pub write: f64,
+  pub gpu: Option<f64>,
+  pub started: i64,
+}
+
+#[derive(Default)]
+pub struct Sample {
+  pub rows: Vec<Process>,
+  pub total: f64,
+  pub values: [Option<f64>; 5],
+  pub uptime: u64,
+}
+
+pub fn processor_name() -> String {
+  use windows_sys::Win32::System::Registry::*;
+  let mut buffer = [0u16; 256];
+  let mut bytes = size_of::<[u16; 256]>() as u32;
+  unsafe {
+    if RegGetValueW(
+      HKEY_LOCAL_MACHINE,
+      w!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"),
+      w!("ProcessorNameString"),
+      RRF_RT_REG_SZ,
+      null_mut(),
+      buffer.as_mut_ptr().cast(),
+      &mut bytes,
+    ) == ERROR_SUCCESS
+    {
+      return String::from_utf16_lossy(&buffer[..(bytes as usize / 2).saturating_sub(1)])
+        .trim()
+        .to_owned();
+    }
+  }
+  std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default()
+}
+
+pub fn path(pid: u32) -> Option<String> {
+  unsafe {
+    let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if handle.is_null() {
+      return None;
+    }
+    let mut buf = [0u16; 32768];
+    let mut len = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+    CloseHandle(handle);
+    (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+  }
+}
+
+unsafe extern "system" fn visible(hwnd: HWND, param: LPARAM) -> BOOL {
+  if IsWindowVisible(hwnd) != 0
+    && GetWindow(hwnd, GW_OWNER).is_null()
+    && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0
+  {
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    (*(param as *mut HashSet<u32>)).insert(pid);
+  }
+  1
+}
+
+// Windows PDH returns one value per adapter or GPU engine instance.
+fn instances(counter: isize) -> Option<Vec<(String, f64)>> {
+  if counter == 0 {
+    return None;
+  }
+  unsafe {
+    let mut bytes = 0;
+    let mut count = 0;
+    PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, null_mut());
+    if bytes == 0 {
+      return None;
+    }
+    let mut buf = vec![0u64; (bytes as usize).div_ceil(8)];
+    let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    if PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, items) != 0 {
+      return None;
+    }
+    let mut values = Vec::new();
+    for item in std::slice::from_raw_parts(items, count as usize) {
+      if item.FmtValue.CStatus > 1 || item.szName.is_null() {
+        continue;
+      }
+      let mut len = 0;
+      while *item.szName.add(len) != 0 {
+        len += 1
+      }
+      let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.szName, len));
+      values.push((name, item.FmtValue.Anonymous.doubleValue));
+    }
+    (!values.is_empty()).then_some(values)
+  }
+}
+
+#[derive(Default)]
+pub struct Monitor {
+  query: isize,
+  counters: [isize; 3],
+  previous: HashMap<(u32, i64), [i64; 3]>,
+  last: Option<Instant>,
+  buf: Vec<u64>,
+}
+
+impl Drop for Monitor {
+  fn drop(&mut self) {
+    if self.query != 0 {
+      unsafe {
+        PdhCloseQuery(self.query);
+      }
+    }
+  }
+}
+
+impl Monitor {
+  pub fn new() -> Self {
+    let mut m = Self::default();
+    unsafe {
+      if PdhOpenQueryW(null(), 0, &mut m.query) == 0 {
+        for (counter, name) in m.counters.iter_mut().zip([
+          w!("\\PhysicalDisk(*)\\Disk Bytes/sec"),
+          w!("\\Network Interface(*)\\Bytes Total/sec"),
+          w!("\\GPU Engine(*)\\Utilization Percentage"),
+        ]) {
+          PdhAddEnglishCounterW(m.query, name, 0, counter);
+        }
+      }
+    }
+    m
+  }
+
+  pub fn sample(&mut self) -> Option<Sample> {
+    let mut result = Sample::default();
+    let mut apps = HashSet::<u32>::new();
+    unsafe {
+      EnumWindows(Some(visible), &mut apps as *mut _ as isize);
+      let mut mem: MEMORYSTATUSEX = zeroed();
+      mem.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+      if GlobalMemoryStatusEx(&mut mem) != 0 {
+        result.total = mem.ullTotalPhys as f64;
+        result.values[1] = Some((mem.ullTotalPhys - mem.ullAvailPhys) as f64);
+      }
+      result.uptime = GetTickCount64() / 60_000;
+      loop {
+        let mut needed = 0;
+        let status = NtQuerySystemInformation(
+          SystemProcessInformation,
+          self.buf.as_mut_ptr().cast(),
+          (self.buf.len() * 8) as u32,
+          &mut needed,
+        );
+        if status == 0 {
+          break;
+        }
+        if status != STATUS_INFO_LENGTH_MISMATCH {
+          return None;
+        }
+        self.buf.resize(needed as usize / 8 + 8192, 0);
+      }
+    }
+    let now = Instant::now();
+    let seconds = self
+      .last
+      .replace(now)
+      .map_or(1., |old| now.duration_since(old).as_secs_f64().max(0.001));
+    let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) }.max(1) as f64;
+    let mut next = HashMap::new();
+    let mut offset = 0;
+    loop {
+      // SYSTEM_PROCESS_INFORMATION uses byte offsets into this aligned buffer.
+      let p = unsafe {
+        &*self
+          .buf
+          .as_ptr()
+          .byte_add(offset)
+          .cast::<SYSTEM_PROCESS_INFORMATION>()
+      };
+      let pid = p.UniqueProcessId as u32;
+      if pid != 0 && !p.ImageName.Buffer.is_null() {
+        let name = unsafe {
+          String::from_utf16_lossy(std::slice::from_raw_parts(
+            p.ImageName.Buffer,
+            p.ImageName.Length as usize / 2,
+          ))
+        };
+        // The final three 64-bit fields before ImageName are creation, user
+        // and kernel times in 100 ns units. The final IO counters are bytes.
+        let time = |i| i64::from_ne_bytes(p.Reserved1[i..i + 8].try_into().unwrap());
+        let started = time(24);
+        let totals = [time(32) + time(40), p.Reserved7[3], p.Reserved7[4]];
+        let key = (pid, started);
+        let old = self.previous.get(&key).unwrap_or(&totals);
+        let rate = |i: usize| (totals[i] - old[i]).max(0) as f64 / seconds;
+        result.rows.push(Process {
+          name,
+          pid,
+          started,
+          app: apps.contains(&pid),
+          threads: p.NumberOfThreads,
+          handles: p.HandleCount,
+          cpu: rate(0) / 100_000. / cores,
+          memory: p.WorkingSetSize as f64,
+          read: rate(1),
+          write: rate(2),
+          gpu: None,
+        });
+        next.insert(key, totals);
+      }
+      if p.NextEntryOffset == 0 {
+        break;
+      }
+      offset += p.NextEntryOffset as usize;
+    }
+    if !self.previous.is_empty() {
+      result.values[0] = Some(result.rows.iter().map(|p| p.cpu).sum::<f64>().min(100.));
+    }
+    self.previous = next;
+    if self.query != 0 && unsafe { PdhCollectQueryData(self.query) } == 0 {
+      result.values[2] = instances(self.counters[0]).and_then(|items| {
+        items
+          .into_iter()
+          .find(|(name, _)| name == "_Total")
+          .map(|(_, v)| v)
+      });
+      result.values[3] =
+        instances(self.counters[1]).map(|items| items.iter().map(|(_, v)| v).sum());
+      if let Some(items) = instances(self.counters[2]) {
+        let mut engines = HashMap::new();
+        let mut usage = HashMap::<u32, f64>::new();
+        for (name, value) in &items {
+          if let Some((pid, engine)) = name.strip_prefix("pid_").and_then(|s| s.split_once('_')) {
+            *engines.entry(engine).or_insert(0.) += value;
+            if let Ok(pid) = pid.parse::<u32>() {
+              let peak = usage.entry(pid).or_default();
+              *peak = peak.max(*value);
+            }
+          }
+        }
+        result.values[4] = engines.into_values().reduce(f64::max).map(|v| v.min(100.));
+        for row in &mut result.rows {
+          row.gpu = Some(*usage.get(&row.pid).unwrap_or(&0.));
+        }
+      }
+    }
+    Some(result)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  #[test]
+  fn samples_own_process() {
+    let mut monitor = Monitor::new();
+    let first = monitor.sample().unwrap();
+    assert!(first.total > 0.);
+    assert!(first.values[0].is_none());
+    let second = monitor.sample().unwrap();
+    let me = second
+      .rows
+      .iter()
+      .find(|p| p.pid == std::process::id())
+      .unwrap();
+    assert!(me.memory > 0. && me.threads > 0 && me.started > 0);
+    assert!(second.values[0].is_some());
+  }
+}
