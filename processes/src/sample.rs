@@ -29,6 +29,7 @@ pub struct Process {
   pub windows: Vec<(usize, String)>,
   pub services: String,
   pub engine: String,
+  pub activity: [Option<f64>; 13],
   pub stats: [f64; 32],
   pub suspended: bool,
   pub runtime: f64,
@@ -49,6 +50,9 @@ pub struct Process {
 #[derive(Default)]
 pub struct Sample {
   pub rows: Vec<Process>,
+  pub cores: u32,
+  pub activity_error: Option<u32>,
+  pub hardware: std::sync::Arc<Vec<(&'static str, String)>>,
   pub total: f64,
   pub values: [Option<f64>; 5],
   pub uptime: u64,
@@ -156,6 +160,11 @@ fn instances(counter: isize, buf: &mut Vec<u64>, active_only: bool) -> Option<Ve
 
 #[derive(Default)]
 pub struct Monitor {
+  trace: Option<super::activity::Trace>,
+  details: Option<super::browser::Key>,
+  hardware: std::sync::Arc<Vec<(&'static str, String)>>,
+  activity_error: Option<u32>,
+  trend: HashMap<(u32, i64), f64>,
   icons: HashMap<std::sync::Arc<str>, std::sync::Arc<Icon>>,
   query: isize,
   counters: [isize; 3],
@@ -165,7 +174,7 @@ pub struct Monitor {
   metadata: Option<Instant>,
   services: HashMap<u32, String>,
   users: HashMap<u32, std::sync::Arc<str>>,
-  mask: u64,
+  mask: u128,
   images: HashMap<(u32, i64), std::sync::Arc<str>>,
   last: Option<Instant>,
   buf: Vec<u64>,
@@ -198,7 +207,35 @@ impl Monitor {
     m
   }
 
-  pub fn sample(&mut self, mask: u64) -> Option<Sample> {
+  pub fn details(&mut self, key: Option<super::browser::Key>) {
+    if key != self.details {
+      for k in [self.details, key].into_iter().flatten() {
+        self.extras.remove(&k);
+      }
+      self.details = key;
+    }
+  }
+  pub fn suspend(&mut self) {
+    self.trace = None;
+    self.mask = 0;
+    self.activity_error = None;
+    self.last = None;
+    self.previous.clear();
+  }
+  pub fn sample(&mut self, mask: u128) -> Option<Sample> {
+    let mut thread_map = HashMap::new();
+    if (mask >> 66) & 2047 == 0 {
+      self.trace = None;
+      self.activity_error = None;
+    } else if self.activity_error.is_none() && self.trace.is_none() {
+      match super::activity::Trace::start() {
+        Ok(trace) => {
+          self.trace = Some(trace);
+          self.activity_error = None;
+        }
+        Err(code) => self.activity_error = Some(code),
+      }
+    }
     if self.mask != mask {
       self.extras.clear();
       self.mask = mask;
@@ -224,7 +261,14 @@ impl Monitor {
         }
       }
     }
-    let mut result = Sample::default();
+    if self.hardware.is_empty() {
+      self.hardware = super::info::hardware().into();
+    }
+    let mut result = Sample {
+      activity_error: self.activity_error,
+      hardware: self.hardware.clone(),
+      ..Default::default()
+    };
     let mut apps = HashMap::<u32, Vec<(usize, String)>>::new();
     if self.metadata.is_none_or(|t| t.elapsed().as_secs() >= 5) {
       self.services = super::info::services();
@@ -267,6 +311,7 @@ impl Monitor {
       .replace(now)
       .map_or(1., |old| now.duration_since(old).as_secs_f64().max(0.001));
     let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) }.max(1) as f64;
+    result.cores = cores as u32;
     let mut next = HashMap::with_capacity(self.previous.len());
     result.rows.reserve(self.previous.len());
     let mut offset = 0;
@@ -299,6 +344,11 @@ impl Monitor {
             p.NumberOfThreads as usize,
           )
         };
+        if self.trace.is_some() {
+          for thread in threads {
+            thread_map.insert(thread.ClientId.UniqueThread as u32, result.rows.len());
+          }
+        }
         let switches: i64 = threads.iter().map(|t| i64::from(t.Reserved3)).sum();
         let hard = u32::from_ne_bytes(p.Reserved1[8..12].try_into().unwrap());
         let peak = u32::from_ne_bytes(p.Reserved1[12..16].try_into().unwrap());
@@ -324,6 +374,17 @@ impl Monitor {
           .entry(key)
           .or_insert_with(|| path(pid).unwrap_or_default().into())
           .clone();
+        let mask = mask as u64
+          | if self.details == Some(key) {
+            (7 << 57) | (3 << 52)
+          } else {
+            0
+          }
+          | if apps.contains_key(&pid) && !image.starts_with("\\\\") {
+            1 << 57
+          } else {
+            0
+          };
         let extra = self
           .extras
           .entry(key)
@@ -400,6 +461,7 @@ impl Monitor {
               .iter()
               .all(|t| t.ThreadState == 5 && matches!(t.WaitReason, 5 | 12)),
 
+          activity: [None; 13],
           stats: [
             p.BasePriority as f64,
             peak as f64,
@@ -459,6 +521,9 @@ impl Monitor {
       .retain(|_, icon| std::sync::Arc::strong_count(icon) > 1);
     self.images.retain(|key, _| next.contains_key(key));
     self.previous = next;
+    if let Some(trace) = &mut self.trace {
+      trace.read(&mut result.rows, &thread_map, seconds);
+    }
     let parents: HashMap<_, _> = result
       .rows
       .iter()
@@ -523,6 +588,19 @@ impl Monitor {
           row.engine = engine.into();
         }
       }
+    }
+    if mask & (3 << 77) != 0 {
+      self.trend.retain(|k, _| self.previous.contains_key(k));
+      for p in &mut result.rows {
+        // Relative load estimate, never a wattage measurement.
+        let load = p.cpu.max(p.gpu.unwrap_or_default());
+        let avg = self.trend.entry((p.pid, p.started)).or_insert(load);
+        *avg += (load - *avg) * (1. - (-seconds / 60.).exp());
+        p.activity[11] = Some(load);
+        p.activity[12] = Some(*avg);
+      }
+    } else {
+      self.trend.clear();
     }
     Some(result)
   }

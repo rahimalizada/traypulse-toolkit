@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod activity;
 mod browser;
 mod draw;
 mod info;
@@ -29,14 +30,16 @@ const READY: u32 = WM_APP + 1;
 const OWNER: u32 = WM_APP + 3;
 const MORE_OWNERS: u32 = OWNER + 1;
 const FILTER: u32 = WM_APP + 2;
-const HEADER: i32 = 171;
-const TOP: i32 = 213;
-const ROW: i32 = 29;
-const FOOT: i32 = 27;
-const PANEL: i32 = 248;
-const MARGIN: i32 = 11;
-const BAR: i32 = 16;
-const WIDTH: [i32; 7] = [0, 64, 68, 96, 92, 92, 64];
+const STRIP: i32 = 68;
+const HEADER: i32 = 177;
+const TOP: i32 = 219;
+const ROW: i32 = 24;
+const FOOT: i32 = 24;
+const PANEL: i32 = 276;
+const MARGIN: i32 = 10;
+const BAR: i32 = 9;
+const SLOTS: usize = 24;
+const WIDTH: [i32; 7] = [0, 55, 54, 74, 76, 76, 57];
 
 fn values(p: &Process) -> [f64; 7] {
   [
@@ -66,6 +69,8 @@ struct View {
   sums: [[f64; 7]; 3],
   selected: Option<(u32, i64)>,
 
+  pinned: bool,
+  tips_hidden: bool,
   processor: String,
   first: i32,
   side_offset: i32,
@@ -82,6 +87,7 @@ impl View {
       }
       self.history.push_back(sample.values);
       self.browser.observe(&sample);
+      self.browser.limited = sample.activity_error.is_some();
       self.sample = sample;
       if self.selected.is_some() && self.selection().is_none() {
         self.side_offset = 0;
@@ -121,7 +127,7 @@ impl View {
       return;
     }
     if (HEADER..TOP).contains(&y) {
-      let index = (0..7).find(|&i| x < layout.column(i + 1)).unwrap_or(6);
+      let index = (0..SLOTS).find(|&i| x < layout.column(i + 1)).unwrap_or(6);
       let Some(index) = self.browser.visible(index) else {
         return;
       };
@@ -140,6 +146,36 @@ impl View {
         .get((self.first + (y - TOP) / ROW) as usize)
         .copied()
       {
+        Some(Row::App(i)) => {
+          let b = &mut self.browser;
+          let g = &b.groups[i];
+          if x < MARGIN + 25 {
+            if !b.expanded.remove(&g.id) {
+              b.expanded.insert(g.id.clone());
+            }
+            self.rebuild();
+          } else {
+            let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+            let clear = g
+              .members
+              .iter()
+              .all(|&n| b.marks.contains(&self.sample.rows[n].key()));
+            if !ctrl {
+              b.marks.clear();
+            }
+            for &n in &g.members {
+              let key = self.sample.rows[n].key();
+              if clear {
+                b.marks.remove(&key);
+              } else {
+                b.marks.insert(key);
+              }
+            }
+            self.selected = b.marks.iter().next().copied();
+            self.side_offset = 0;
+            self.hidden = false;
+          }
+        }
         Some(Row::Group(i)) => {
           let g = &self.browser.groups[i];
           if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
@@ -187,18 +223,22 @@ struct Layout {
   end: i32,
   side: bool,
   panel: i32,
-  widths: [i32; 7],
+  widths: [i32; SLOTS],
 }
 
 impl Layout {
   fn new(width: i32, height: i32, hidden: bool) -> Self {
-    let side = width >= 1010 && !hidden;
+    let side = width >= 950 && !hidden;
     Self {
       width,
       height,
       side,
       panel: PANEL,
-      widths: WIDTH,
+      widths: {
+        let mut w = [0; SLOTS];
+        w[..7].copy_from_slice(&WIDTH);
+        w
+      },
       end: width - MARGIN - BAR - if side { PANEL } else { 0 },
     }
   }
@@ -216,6 +256,7 @@ impl Layout {
       let auto = match field {
         47..=51 | 57..=60 => 180,
         1..=6 => WIDTH[field],
+        66 | 67 | 74 => 76,
         _ => ((LABELS[field].len() as i32) * 7 + 30).max(96),
       };
       let width = b.widths.get(&field).copied().unwrap_or(auto);
@@ -240,21 +281,37 @@ fn scale(n: i32, dpi: i32) -> i32 {
 }
 
 // One request at a time keeps slow performance counters off the message loop.
+enum Request {
+  Stop,
+  Pause,
+  Read(u128, Option<browser::Key>),
+}
 struct Window {
   edit: HWND,
   button: HWND,
+  tips: HWND,
+  hints: Vec<Vec<u16>>,
   bar: HWND,
   dpi: i32,
   layout: Layout,
   view: View,
   paint: draw::Painter,
-  request: SyncSender<u64>,
+  worker: Option<std::thread::JoinHandle<()>>,
+  request: SyncSender<Request>,
   reply: Receiver<Option<Sample>>,
   busy: bool,
   wheel: i32,
   drag: Option<(usize, i32, bool)>,
 }
 
+impl Drop for Window {
+  fn drop(&mut self) {
+    let _ = self.request.send(Request::Stop);
+    if let Some(worker) = self.worker.take() {
+      let _ = worker.join();
+    }
+  }
+}
 impl Window {
   unsafe fn create(hwnd: HWND) -> Self {
     let child = |class, title, style, id: usize| {
@@ -274,15 +331,44 @@ impl Window {
       )
     };
     let edit = child(w!("EDIT"), null(), ES_AUTOHSCROLL as u32, 1);
-    let button = child(w!("BUTTON"), w!("Hide details"), BS_PUSHBUTTON as u32, 2);
+    use windows_sys::Win32::UI::Controls::*;
+    InitCommonControls();
+    let tips = CreateWindowExW(
+      WS_EX_TOPMOST,
+      TOOLTIPS_CLASSW,
+      null(),
+      WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+      0,
+      0,
+      0,
+      0,
+      hwnd,
+      null_mut(),
+      GetModuleHandleW(null()),
+      null(),
+    );
+    SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, 350);
+    let button = child(w!("BUTTON"), w!("◧"), BS_PUSHBUTTON as u32, 2);
+    ShowWindow(edit, SW_HIDE);
     let bar = child(w!("SCROLLBAR"), null(), SBS_VERT as u32, 3);
-    let (request, requests) = sync_channel(1);
+    let (request, requests) = sync_channel(3);
     let (results, reply) = sync_channel(1);
     let target = hwnd as usize;
-    std::thread::spawn(move || {
+    let worker = std::thread::spawn(move || {
       let mut monitor = Monitor::new();
-      while let Ok(mask) = requests.recv() {
-        if results.send(monitor.sample(mask)).is_err() {
+      while let Ok(request) = requests.recv() {
+        let mask = match request {
+          Request::Stop => break,
+          Request::Pause => {
+            monitor.suspend();
+            continue;
+          }
+          Request::Read(mask, key) => {
+            monitor.details(key);
+            mask
+          }
+        };
+        if results.try_send(monitor.sample(mask)).is_err() {
           break;
         }
         PostMessageW(target as HWND, READY, 0, 0);
@@ -292,6 +378,8 @@ impl Window {
     let mut window = Self {
       edit,
       button,
+      tips,
+      hints: Vec::new(),
       bar,
       dpi,
       layout: Layout::default(),
@@ -301,6 +389,7 @@ impl Window {
         ..Default::default()
       },
       paint: draw::Painter::new(dpi),
+      worker: Some(worker),
       request,
       reply,
       busy: false,
@@ -317,18 +406,110 @@ impl Window {
     if !self.busy {
       self.busy = self
         .request
-        .try_send(
+        .try_send(Request::Read(
+          self.view.browser.fields().fold(0, |m, n| m | (1u128 << n)),
           self
             .view
-            .browser
-            .fields()
-            .filter(|&n| n < 64)
-            .fold(0, |mask, n| mask | (1u64 << n)),
-        )
+            .selected
+            .filter(|_| self.layout.side && self.view.browser.marks.len() == 1),
+        ))
         .is_ok();
     }
   }
 
+  unsafe fn tooltips(&mut self, hwnd: HWND) {
+    use windows_sys::Win32::UI::Controls::*;
+    let mut tool = TTTOOLINFOW {
+      cbSize: size_of::<TTTOOLINFOW>() as u32,
+      hwnd,
+      uFlags: TTF_SUBCLASS,
+      ..zeroed()
+    };
+    for id in 1..=self.hints.len() {
+      tool.uId = id;
+      SendMessageW(self.tips, TTM_DELTOOLW, 0, &tool as *const _ as isize);
+    }
+    self.hints.clear();
+    let l = self.layout;
+    let mut add = |x: i32, y: i32, w: i32, h: i32, name: &str| {
+      if w <= 0 {
+        return;
+      }
+      let px = |n| scale(n, self.dpi);
+      self.hints.push(info::wide(name));
+      tool.uId = self.hints.len();
+      tool.rect = RECT {
+        left: px(x),
+        top: px(y),
+        right: px(x + w),
+        bottom: px(y + h),
+      };
+      tool.lpszText = self.hints.last_mut().unwrap().as_mut_ptr();
+      SendMessageW(self.tips, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
+    };
+    for (right, label) in [
+      (292, "Group by app"),
+      (260, "Parent tree"),
+      (228, "Flat list"),
+      (196, "Columns and layout"),
+      (162, "Show focus list only"),
+      (129, "Hide or show the system session"),
+      (59, "Pick a window in three seconds"),
+      (25, "Tools and process actions"),
+    ] {
+      add(l.width - right - 14, 38, 28, 25, label);
+    }
+    add(12, 36, 145, 30, "Views, users, focus and groups");
+    add(l.width - 152, 2, 38, 31, "Keep on top");
+    for slot in 0..SLOTS {
+      let Some(i) = self.view.browser.visible(slot) else {
+        break;
+      };
+      let help=match i{
+        0=>"Friendly name and executable. Ctrl+click selects multiple processes.",
+        2|17|18=>"Percentage of total logical CPU capacity",
+        3=>"Resident working set, including shared pages",
+        4|5|34|64=>"All process I/O, including file, network and device transfers per second",
+        6=>"Busiest GPU engine",
+        19=>"Private working set",
+        20=>"Estimated shared working set",
+        35..=37|41..=43=>"Cumulative process I/O since launch",
+        38..=40=>"I/O operations per second",
+        48=>"Account and connection state of the Windows session",
+        60=>"May contain sensitive data. Check before exporting.",
+        66|67=>"Observed physical disk bytes per second. A dash means tracking is unavailable or warming up.",
+        68|69=>"Observed disk operations per second",
+        70..=73=>"Observed since continuous sampling began, excluding unattributed operations",
+        74..=76=>"TCP and UDP bytes per second. A dash means tracking is unavailable or warming up.",
+        77=>"Relative impact estimated from the larger of CPU and GPU load. No wattage reading.",
+        78=>"One-minute exponential average of estimated impact",
+        _=>"Click to sort. Drag to reorder, or drag the left edge to resize.",
+      };
+      add(
+        l.column(slot),
+        HEADER,
+        l.column(slot + 1) - l.column(slot),
+        TOP - HEADER,
+        &format!("{}\n{help}", LABELS[i]),
+      );
+    }
+  }
+
+  unsafe fn receive(&mut self, hwnd: HWND) {
+    if let Ok(sample) = self.reply.try_recv() {
+      self.busy = false;
+      let limited = self.view.browser.limited;
+      self.view.refresh(sample);
+      if self.view.browser.paused {
+        let _ = self.request.try_send(Request::Pause);
+      }
+      if limited != self.view.browser.limited {
+        self.resize(hwnd);
+      } else {
+        self.update(hwnd);
+      }
+    }
+  }
   unsafe fn resize(&mut self, hwnd: HWND) {
     let mut rect: RECT = zeroed();
     GetClientRect(hwnd, &mut rect);
@@ -345,24 +526,18 @@ impl Window {
     );
     l.configure(&self.view.browser);
     self.layout = l;
+    self.tooltips(hwnd);
     self.paint.resize(rect.right);
     for control in [self.edit, self.button] {
       SendMessageW(control, WM_SETFONT, self.paint.font() as usize, 1);
     }
-    MoveWindow(self.edit, px(l.width / 2 - 162), px(19), px(275), px(20), 1);
-    MoveWindow(self.button, px(l.width - 125), px(11), px(114), px(32), 1);
+    MoveWindow(self.edit, px(l.width / 2 - 128), px(11), px(233), px(18), 1);
+    MoveWindow(self.button, px(l.width - 108), px(39), px(27), px(24), 1);
     ShowWindow(
       self.button,
-      if l.width >= 1010 { SW_SHOWNA } else { SW_HIDE },
+      if l.width >= 950 { SW_SHOWNA } else { SW_HIDE },
     );
-    SetWindowTextW(
-      self.button,
-      if l.side {
-        w!("Hide details")
-      } else {
-        w!("Show details")
-      },
-    );
+    SetWindowTextW(self.button, if l.side { w!("◧") } else { w!("◨") });
     MoveWindow(
       self.bar,
       px(l.end),
@@ -436,6 +611,39 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       PostQuitMessage(0);
       return 0;
     }
+    WM_NCCALCSIZE if wp != 0 => {
+      let rect = &mut *(lp as *mut RECT);
+      let top = rect.top;
+      DefWindowProcW(hwnd, msg, wp, lp);
+      rect.top = top
+        + if IsZoomed(hwnd) != 0 {
+          GetSystemMetricsForDpi(SM_CYSIZEFRAME, GetDpiForWindow(hwnd))
+            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, GetDpiForWindow(hwnd))
+        } else {
+          1
+        };
+      return 0;
+    }
+    WM_NCHITTEST => {
+      let mut pt = POINT {
+        x: lp as i16 as i32,
+        y: (lp >> 16) as i16 as i32,
+      };
+      ScreenToClient(hwnd, &mut pt);
+      let mut r = zeroed();
+      GetClientRect(hwnd, &mut r);
+      let dpi = GetDpiForWindow(hwnd) as i32;
+      if pt.y >= 0 && pt.y < scale(36, dpi) && pt.x >= 0 && pt.x < r.right {
+        if pt.y < scale(4, dpi) && IsZoomed(hwnd) == 0 {
+          return HTTOP as isize;
+        }
+        if pt.x >= r.right - scale(152, dpi) || (pt.x - r.right / 2).abs() < scale(156, dpi) {
+          return HTCLIENT as isize;
+        }
+        return HTCAPTION as isize;
+      }
+      return DefWindowProcW(hwnd, msg, wp, lp);
+    }
     WM_ERASEBKGND => return 1,
     WM_GETMINMAXINFO => {
       let dpi = GetDpiForWindow(hwnd) as i32;
@@ -456,6 +664,18 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         r.bottom - r.top,
         SWP_NOZORDER | SWP_NOACTIVATE,
       );
+      return 0;
+    }
+    WM_IME_STARTCOMPOSITION => {
+      focus_search(GetDlgItem(hwnd, 1));
+      return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    WM_COMMAND if (wp >> 16) as u32 == EN_KILLFOCUS => {
+      let edit = lp as HWND;
+      if GetWindowTextLengthW(edit) == 0 {
+        ShowWindow(edit, SW_HIDE);
+        InvalidateRect(hwnd, null(), 0);
+      }
       return 0;
     }
     WM_COMMAND if (wp >> 16) as u32 == EN_CHANGE => {
@@ -485,6 +705,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     match msg {
       WM_SIZE if wp == SIZE_MINIMIZED as usize => {
         KillTimer(hwnd, 1);
+        let _ = win.request.try_send(Request::Pause);
       }
       WM_SIZE => {
         win.resize(hwnd);
@@ -497,11 +718,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       }
       WM_TIMER if IsIconic(hwnd) == 0 => {
         if win.busy {
-          if let Ok(sample) = win.reply.try_recv() {
-            win.busy = false;
-            win.view.refresh(sample);
-            win.update(hwnd);
-          }
+          win.receive(hwnd);
         }
         if !win.view.browser.paused {
           win.tick();
@@ -521,6 +738,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         let y = logical(pt.y);
         let x = logical(pt.x);
         let index = (win.view.first + (y - TOP) / ROW) as usize;
+        if y >= TOP && x < win.layout.end && y < win.layout.height - FOOT {
+          match win.view.rows.get(index).copied() {
+            Some(Row::App(i) | Row::Group(i)) => {
+              let g = &win.view.browser.groups[i];
+              win.view.browser.marks = g
+                .members
+                .iter()
+                .map(|&n| win.view.sample.rows[n].key())
+                .collect();
+              win.view.selected = g.members.first().map(|&n| win.view.sample.rows[n].key());
+              win.update(hwnd);
+            }
+            None => return 0,
+            _ => {}
+          }
+        }
         if y >= TOP
           && x < win.layout.end
           && win
@@ -541,13 +774,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         tools::menu(hwnd, win, if (HEADER..TOP).contains(&y) { 2 } else { 1 });
       }
-      READY => {
-        if let Ok(sample) = win.reply.try_recv() {
-          win.busy = false;
-          win.view.refresh(sample);
-          win.update(hwnd);
-        }
-      }
+      READY => win.receive(hwnd),
       WM_APP => {
         win.view.hidden = !win.view.hidden;
         win.resize(hwnd);
@@ -557,6 +784,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         let len = GetWindowTextW(win.edit, buf.as_mut_ptr(), buf.len() as i32);
         if win.view.query.is_empty() {
           win.view.browser.saved_scroll = win.view.first;
+        }
+        if len == 0 && GetFocus() != win.edit {
+          ShowWindow(win.edit, SW_HIDE);
         }
         win.view.query = String::from_utf16_lossy(&buf[..len as usize]);
         win.view.first = if win.view.query.is_empty() {
@@ -578,31 +808,93 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         if (HEADER..TOP).contains(&y) && x >= MARGIN && x < win.layout.end {
           let edge =
-            (1..7).find(|&i| win.layout.widths[i] > 0 && (x - win.layout.column(i)).abs() <= 5);
+            (1..SLOTS).find(|&i| win.layout.widths[i] > 0 && (x - win.layout.column(i)).abs() <= 5);
           let slot = edge
-            .or_else(|| (0..7).find(|&i| x < win.layout.column(i + 1)))
+            .or_else(|| (0..SLOTS).find(|&i| x < win.layout.column(i + 1)))
             .unwrap_or(0);
           win.drag = Some((slot, x, edge.is_some()));
           SetCapture(hwnd);
           return 0;
         }
-        if y < 50 && (x < 170 || x > win.layout.width - 218) {
-          tools::menu(
-            hwnd,
-            win,
-            if x < 100 {
-              0
-            } else if x < 170 {
-              1
-            } else {
-              2
-            },
-          );
-        } else if (10..44).contains(&y) && (center - 175..center + 175).contains(&x) {
-          if x > center + 114 {
-            SetWindowTextW(win.edit, w!(""));
+        let right = win.layout.width - x;
+        if y < 36 {
+          if right <= 152 {
+            match (right - 1) / 38 {
+              0 => {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+              }
+              1 => {
+                PostMessageW(
+                  hwnd,
+                  WM_SYSCOMMAND,
+                  if IsZoomed(hwnd) == 0 {
+                    SC_MAXIMIZE
+                  } else {
+                    SC_RESTORE
+                  } as usize,
+                  0,
+                );
+              }
+              2 => {
+                PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+              }
+              _ => {
+                win.view.pinned = !win.view.pinned;
+                SetWindowPos(
+                  hwnd,
+                  if win.view.pinned {
+                    HWND_TOPMOST
+                  } else {
+                    HWND_NOTOPMOST
+                  },
+                  0,
+                  0,
+                  0,
+                  0,
+                  SWP_NOSIZE | SWP_NOMOVE,
+                );
+                win.update(hwnd);
+              }
+            }
+          } else if (x - center).abs() <= 156 {
+            if x > center + 105 {
+              SetWindowTextW(win.edit, w!(""));
+            }
+            focus_search(win.edit);
           }
-          SetFocus(win.edit);
+        } else if y < STRIP {
+          match right {
+            0..=41 => tools::menu(hwnd, win, 1),
+            42..=78 => tools::command(hwnd, win, 23),
+            79..=112 => tools::command(hwnd, win, 38),
+            113..=145 => tools::command(hwnd, win, 10),
+            146..=178 => tools::command(hwnd, win, 11),
+            179..=211 => tools::menu(hwnd, win, 2),
+            212..=243 => tools::command(hwnd, win, 3),
+            244..=275 => tools::command(hwnd, win, 2),
+            276..=307 => tools::command(hwnd, win, 1),
+            _ if x < 140 => tools::menu(hwnd, win, 0),
+            _ => {}
+          }
+        } else if y >= win.layout.height - FOOT && right <= 230 {
+          tools::menu(hwnd, win, 1);
+        } else if win.layout.side
+          && x > win.layout.end + BAR
+          && (HEADER..HEADER + 42).contains(&y)
+          && right < 70
+        {
+          if right < 40 {
+            tools::command(hwnd, win, 38);
+          } else {
+            tools::command(hwnd, win, 39);
+          }
+        } else if win.layout.side
+          && x > win.layout.end + BAR
+          && (HEADER + 44..HEADER + 76).contains(&y)
+          && win.view.selected.is_none()
+        {
+          win.view.tips_hidden = !win.view.tips_hidden;
+          win.update(hwnd);
         } else {
           let hidden = win.view.hidden;
           win.view.click(win.layout, x, y);
@@ -632,10 +924,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
               }
             } else if slot > 0 {
               if let Some(to) =
-                (1..7).find(|&i| x < win.layout.column(i + 1) && b.visible(i).is_some())
+                (1..SLOTS).find(|&i| x < win.layout.column(i + 1) && b.visible(i).is_some())
               {
                 if b.columns.is_empty() {
-                  b.columns = (1..7).collect();
+                  b.columns = b.fields().collect();
                 }
                 let id = b.columns.remove(b.offset + slot - 1);
                 b.columns.insert(b.offset + to - 1, id);
@@ -733,6 +1025,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
   })
 }
 
+unsafe fn focus_search(edit: HWND) {
+  ShowWindow(edit, SW_SHOWNA);
+  SetFocus(edit);
+}
 fn main() {
   unsafe {
     let mutex = CreateMutexW(null(), 0, w!("Local\\TrayPulseProcesses"));
@@ -770,6 +1066,15 @@ fn main() {
     );
     if !hwnd.is_null() {
       windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
+      SetWindowPos(
+        hwnd,
+        null_mut(),
+        0,
+        0,
+        0,
+        0,
+        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+      );
       ShowWindow(hwnd, SW_SHOW);
       let edit = GetDlgItem(hwnd, 1);
       let mut msg: MSG = zeroed();
@@ -777,7 +1082,7 @@ fn main() {
         if msg.message == WM_KEYDOWN {
           match msg.wParam as u16 {
             VK_F if GetKeyState(VK_CONTROL as i32) < 0 => {
-              SetFocus(edit);
+              focus_search(edit);
               SendMessageW(edit, EM_SETSEL, 0, -1);
               continue;
             }
@@ -795,15 +1100,15 @@ fn main() {
                 && GetKeyState(VK_CONTROL as i32) >= 0
                 && GetKeyState(VK_MENU as i32) >= 0 =>
             {
-              SetFocus(edit);
+              focus_search(edit);
               msg.hwnd = edit;
             }
             VK_TAB => {
-              SetFocus(if msg.hwnd == edit {
-                GetDlgItem(hwnd, 2)
+              if msg.hwnd == edit {
+                SetFocus(GetDlgItem(hwnd, 2));
               } else {
-                edit
-              });
+                focus_search(edit);
+              }
               continue;
             }
             _ => {}
@@ -813,6 +1118,7 @@ fn main() {
         DispatchMessageW(&msg);
       }
     }
+    APP.with(|a| a.borrow_mut().take());
     CloseHandle(mutex);
   }
 }

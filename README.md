@@ -26,30 +26,41 @@ The installer, Store package and portable zips include `traypulse-processes.exe`
 It uses native Windows controls and pauses sampling while minimized.
 Closing the window exits the companion and leaves the tray app running.
 
-Choose Apps, Tree, List or Users from the top left. Press Ctrl+F to search by
+Choose Apps, Tree, List or Users from the top left. Expand an app to see
+its processes, or a process to see its windows and hosted services.
+Press Ctrl+F to search by
 name, PID prefix, window title, browser role, path, session user or service.
 Separate alternatives with `|`. Press Esc in the field to clear it.
 Click a heading to sort. Drag headings to reorder or drag their left edges to
 resize. Use Shift+wheel to page through columns. To filter the Columns menu,
-choose Search columns, type a keyword and reopen Columns.
+choose Search columns, type a keyword and reopen Columns. Hover over
+a heading for its units or sampling limits.
 
 Select a process for details or select it again for the PC summary. Ctrl+click
 adds or removes a selection and Shift+click selects a range. Ctrl+click a
 group to add its members. Right-click for window controls, inspection, focus
 and confirmed process actions. Space pauses updates and F5 refreshes once.
+In Inspect process, F5 refreshes the same process and Esc closes the report.
 The column layout and executable focus list are saved under LocalAppData.
 Command lines can contain sensitive data. Check selected columns before
 copying rows or exporting CSV.
 
 Drop a file or folder to check owners reported by Windows Restart Manager.
 Folder checks cover up to 256 files at the top level. Retry repeats the check.
-Tools also opens Task Manager and Resource Monitor for deeper inspection.
+The three-dot menu opens Task Manager, Resource Monitor and Task Scheduler.
 Growth alerts are local hints based on repeated increases or prolonged idle
 time with a missing parent. They never change a process automatically.
 The charts keep the latest 60 readings in memory. Disk and network charts
 show system activity. The I/O columns include all reads and writes attributed
 to a process, including non-disk I/O. GPU usage shows the busiest engine.
-A dash means a reading is unavailable or still warming up.
+When a disk or network column is enabled, the companion requests a real-time
+Windows event tracing session. It aggregates byte and operation counts in
+memory without writing a trace file. Totals start with this session. Disk
+activity from threads that exit between samples may be missing. If Windows
+denies access, the default layout uses general I/O read and write instead.
+The companion never requests elevation. A dash means unavailable or warming up.
+Power impact is an estimate based on the higher of CPU and GPU utilization.
+Power trend uses a one-minute exponential average. Neither measures watts.
 
 ## Keep monitor on
 

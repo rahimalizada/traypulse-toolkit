@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
-pub const LABELS: [&str; 66] = [
+pub const DEFAULT_COLUMNS: &[usize] = &[1, 2, 3, 66, 67, 74, 6];
+pub const LABELS: [&str; 80] = [
   "Name",
   "PID",
   "CPU",
@@ -67,12 +68,33 @@ pub const LABELS: [&str; 66] = [
   "I/O priority",
   "Total I/O",
   "Browser role",
+  "Disk read",
+  "Disk write",
+  "Disk reads/s",
+  "Disk writes/s",
+  "Disk read bytes",
+  "Disk write bytes",
+  "Disk reads",
+  "Disk writes",
+  "Network",
+  "Received",
+  "Sent",
+  "Power impact",
+  "Power trend",
+  "Image name",
 ];
 pub type Key = (u32, i64);
 pub const MODES: [&str; 4] = ["Apps", "Tree", "List", "Users"];
 impl Process {
   pub fn key(&self) -> Key {
     (self.pid, self.started)
+  }
+  pub fn friendly(&self) -> &str {
+    if !self.extra.version[0].is_empty() {
+      &self.extra.version[0]
+    } else {
+      self.name.strip_suffix(".exe").unwrap_or(&self.name)
+    }
   }
   pub fn kind(&self) -> usize {
     if self.app {
@@ -95,6 +117,7 @@ impl Process {
       44 => self.runtime,
       45 => self.suspended as u8 as f64,
       46 => self.kind() as f64,
+      66..=78 => self.activity[col - 66].unwrap_or(-1.),
       51 => self.started as f64,
       64 => self.read + self.write + self.stats[22],
       61 | 62 => self.video[col - 61].unwrap_or(-1.),
@@ -103,6 +126,7 @@ impl Process {
   }
   pub fn text(&self, col: usize) -> &str {
     match col {
+      0 => self.friendly(),
       47 => &self.image,
       48 => &self.user,
       49 => self.windows.first().map_or("", |w| &w.1),
@@ -122,6 +146,19 @@ impl Process {
   pub fn field(&self, col: usize) -> String {
     let n = self.number(col);
     match col {
+      66..=78 if n < 0. => "—".into(),
+      66 | 67 | 74..=76 => draw::metric(2, Some(n)),
+      68 | 69 => format!("{n:.1}/s"),
+      70 | 71 => draw::bytes(n),
+      72 | 73 => format!("{n:.0}"),
+      77 | 78 => match n {
+        x if x < 0.1 => "Very low",
+        x if x < 1. => "Low",
+        x if x < 5. => "Moderate",
+        x if x < 15. => "High",
+        _ => "Very high",
+      }
+      .into(),
       2 | 17 | 18 => format!("{n:.1}%"),
       3 | 19..=27 | 35..=37 => draw::bytes(n),
       4 | 5 | 34 | 64 => draw::metric(2, Some(n)),
@@ -171,13 +208,15 @@ pub const SECTIONS: [&str; 3] = ["Apps", "Background", "System"];
 #[derive(Clone, Copy)]
 pub enum Row {
   Group(usize),
+  App(usize),
   Item(usize, usize, bool),
   Window(usize, usize),
+  Service(usize, usize),
 }
 impl Row {
   pub fn index(self) -> Option<usize> {
     match self {
-      Self::Item(i, ..) | Self::Window(i, _) => Some(i),
+      Self::Item(i, ..) | Self::Window(i, _) | Self::Service(i, _) => Some(i),
       _ => None,
     }
   }
@@ -187,7 +226,16 @@ pub struct Group {
   pub label: String,
   pub id: String,
   pub members: Vec<usize>,
+  pub apps: usize,
   pub sum: [f64; 7],
+}
+impl Group {
+  fn add(&mut self, i: usize, p: &Process) {
+    self.members.push(i);
+    for (sum, val) in self.sum.iter_mut().zip(values(p)) {
+      *sum += val;
+    }
+  }
 }
 #[derive(Default)]
 pub struct Browser {
@@ -196,7 +244,9 @@ pub struct Browser {
   pub panel: i32,
   pub widths: HashMap<usize, i32>,
   pub mode: usize,
+  pub limited: bool,
   pub groups: Vec<Group>,
+  pub expanded: HashSet<String>,
   pub folded: HashSet<String>,
   pub closed: HashSet<Key>,
   pub windows: HashSet<Key>,
@@ -216,7 +266,11 @@ pub struct Browser {
 impl Browser {
   pub fn fields(&self) -> impl Iterator<Item = usize> + '_ {
     (if self.columns.is_empty() {
-      &[1, 2, 3, 4, 5, 6][..]
+      if self.limited {
+        &[1, 2, 3, 4, 5, 74, 6]
+      } else {
+        DEFAULT_COLUMNS
+      }
     } else {
       self.columns.as_slice()
     })
@@ -230,12 +284,10 @@ impl Browser {
       self.fields().nth(self.offset + slot - 1)
     }
   }
-  pub fn freeze(&mut self, sample: &Sample, rows: &[Row]) {
+  pub fn freeze(&mut self, sample: &Sample) {
     if self.hold.is_empty() {
-      for (n, row) in rows.iter().enumerate() {
-        if let Row::Item(i, ..) = row {
-          self.hold.insert(sample.rows[*i].key(), n);
-        }
+      for (n, &i) in self.filtered.iter().enumerate() {
+        self.hold.insert(sample.rows[i].key(), n);
       }
     } else {
       self.hold.clear();
@@ -275,7 +327,8 @@ impl View {
       .map(str::trim)
       .filter(|s| !s.is_empty())
       .collect::<Vec<_>>();
-    let mut ids = Vec::with_capacity(ps.len());
+    let mut ids = std::mem::take(&mut b.filtered);
+    ids.clear();
     let live: HashSet<_> = ps.iter().map(Process::key).collect();
     b.marks.retain(|k| live.contains(k));
     b.closed.retain(|k| live.contains(k));
@@ -309,7 +362,7 @@ impl View {
           .then(a.pid.cmp(&d.pid));
       }
       let cmp = match self.sort {
-        0 | 47..=50 | 52..=60 | 63 | 65 => a
+        0 | 47..=50 | 52..=60 | 63 | 65 | 79 => a
           .text(self.sort)
           .bytes()
           .map(|c| c.to_ascii_lowercase())
@@ -318,7 +371,7 @@ impl View {
       };
       (if self.desc { cmp.reverse() } else { cmp }).then(a.pid.cmp(&d.pid))
     });
-    b.filtered.clone_from(&ids);
+
     if b.mode == 1 {
       let by_pid: HashMap<_, _> = ids.iter().map(|&i| (ps[i].pid, i)).collect();
       let mut children = HashMap::new();
@@ -335,7 +388,7 @@ impl View {
         }
       }
       let mut seen = HashSet::new();
-      for root in roots.into_iter().chain(ids) {
+      for root in roots.into_iter().chain(ids.iter().copied()) {
         let mut stack = vec![(root, 0, false)];
         while let Some((i, depth, hidden)) = stack.pop() {
           if !seen.insert(i) {
@@ -356,66 +409,105 @@ impl View {
     } else if b.mode == 2 {
       self
         .rows
-        .extend(ids.into_iter().map(|i| Row::Item(i, 0, false)));
+        .extend(ids.iter().map(|&i| Row::Item(i, 0, false)));
     } else {
       let mut groups = HashMap::new();
-      let apps: HashSet<_> = ids
+      let apps: HashSet<_> = ps
         .iter()
-        .filter(|&&i| ps[i].app)
-        .map(|&i| (&*ps[i].image, ps[i].session))
+        .filter(|p| p.app && !p.image.is_empty())
+        .map(|p| (&*p.image, p.session))
         .collect();
-      for i in ids {
+      for &i in &ids {
         let p = &ps[i];
-        let mut identity = "";
         let label = if b.mode == 3 {
           format!("{} · session {}", p.user, p.session)
-        } else if !p.image.is_empty() && apps.contains(&(&*p.image, p.session)) {
-          identity = &p.image;
-          format!(
-            "{} (session {})",
-            p.name.trim_end_matches(".exe"),
-            p.session
-          )
+        } else if apps.contains(&(&*p.image, p.session)) {
+          SECTIONS[0].to_string()
         } else {
           SECTIONS[p.kind()].to_string()
         };
-        let idx = *groups.entry((identity, label.clone())).or_insert_with(|| {
+        let idx = *groups.entry(label.clone()).or_insert_with(|| {
           b.groups.push(Group {
-            id: format!("{identity}|{label}"),
+            id: label.clone(),
             label,
             ..Default::default()
           });
           b.groups.len() - 1
         });
-        let g = &mut b.groups[idx];
-        g.members.push(i);
-        for (s, n) in g.sum.iter_mut().zip(values(p)) {
-          *s += n;
-        }
+        b.groups[idx].add(i, p);
       }
       if b.mode == 0 {
-        b.groups.sort_by_key(|g| match g.label.as_str() {
-          "System" => 2,
-          "Background" => 1,
-          _ => 0,
-        });
+        b.groups
+          .sort_by_key(|g| SECTIONS.iter().position(|&s| s == g.label));
       }
-      for (i, g) in b.groups.iter().enumerate() {
+      let mut active = HashSet::new();
+      for i in 0..b.groups.len() {
         self.rows.push(Row::Group(i));
-        if !b.folded.contains(&g.id) {
+        let g = &b.groups[i];
+        if b.folded.contains(&g.id) && g.label != "Apps" {
+          continue;
+        }
+        if g.label != "Apps" {
           self
             .rows
             .extend(g.members.iter().map(|&n| Row::Item(n, 0, false)));
+          continue;
+        }
+        let mut by_image = HashMap::new();
+        let first = b.groups.len();
+        for n in g.members.clone() {
+          let p = &ps[n];
+          let id = if p.image.is_empty() {
+            format!("pid:{}", p.pid)
+          } else {
+            format!("{}:{}", p.session, p.image)
+          };
+          let idx = *by_image.entry(id.clone()).or_insert_with(|| {
+            b.groups.push(Group {
+              id,
+              label: p.friendly().into(),
+              ..Default::default()
+            });
+            b.groups.len() - 1
+          });
+          b.groups[idx].add(n, p);
+        }
+        b.groups[i].apps = b.groups.len() - first;
+        if b.folded.contains(&b.groups[i].id) {
+          continue;
+        }
+        for (idx, app) in b.groups.iter().enumerate().skip(first) {
+          if app.members.len() == 1 {
+            self.rows.push(Row::Item(app.members[0], 0, false));
+            continue;
+          }
+          active.insert(app.id.clone());
+          self.rows.push(Row::App(idx));
+          if b.expanded.contains(&app.id) {
+            self
+              .rows
+              .extend(app.members.iter().map(|&n| Row::Item(n, 1, false)));
+          }
         }
       }
+      if b.mode == 0 && self.query.is_empty() && b.folded.is_empty() {
+        b.expanded.retain(|id| active.contains(id));
+      }
     }
+    b.filtered = ids;
     if !b.windows.is_empty() {
       for n in (0..self.rows.len()).rev() {
         if let Row::Item(i, ..) = self.rows[n] {
           if b.windows.contains(&ps[i].key()) {
             self.rows.splice(
               n + 1..n + 1,
-              (0..ps[i].windows.len()).map(|j| Row::Window(i, j)),
+              (0..ps[i].windows.len()).map(|j| Row::Window(i, j)).chain(
+                ps[i]
+                  .services
+                  .lines()
+                  .enumerate()
+                  .map(|(j, _)| Row::Service(i, j)),
+              ),
             );
           }
         }
@@ -441,6 +533,14 @@ impl View {
         })
         .unwrap_or(index);
       for r in &self.rows[start.min(index)..=index.max(start)] {
+        if let Row::App(g) = *r {
+          b.marks.extend(
+            b.groups[g]
+              .members
+              .iter()
+              .map(|&i| self.sample.rows[i].key()),
+          );
+        }
         if let Some(n) = r.index() {
           b.marks.insert(self.sample.rows[n].key());
         }
@@ -548,6 +648,60 @@ mod tests {
     v.browser.mode = 1;
     v.rebuild();
     v
+  }
+  #[test]
+  fn compact_apps_keep_children_and_total_memory() {
+    let mut v = fixture();
+    v.browser.mode = 0;
+    for i in 0..2 {
+      v.sample.rows[i].image = "C:\\app.exe".into();
+      v.sample.rows[i].memory = 10.;
+    }
+    v.sample.rows[0].app = true;
+    v.rebuild();
+    let idx = v
+      .rows
+      .iter()
+      .find_map(|r| if let Row::App(i) = r { Some(*i) } else { None })
+      .unwrap();
+    assert_eq!(v.browser.groups[idx].sum[3], 20.);
+    v.browser.expanded.insert(v.browser.groups[idx].id.clone());
+    v.rebuild();
+    assert_eq!(
+      v.rows
+        .iter()
+        .filter_map(|r| r.index())
+        .collect::<HashSet<_>>()
+        .len(),
+      6
+    );
+    assert_eq!(v.browser.filtered.len(), 6);
+  }
+  #[test]
+  fn service_children_follow_their_host_without_inflating_counts() {
+    let mut v = fixture();
+    v.browser.mode = 2;
+    v.sample.rows[0].services = "wuauserv · Update\nother · Other".into();
+    v.browser.windows.insert(v.sample.rows[0].key());
+    v.query = "update".into();
+    v.rebuild();
+    assert_eq!(v.rows.len(), 3);
+    assert_eq!(v.browser.filtered.len(), 1);
+    assert!(v.rows.iter().all(|r| r.index() == Some(0)));
+  }
+  #[test]
+  fn every_column_has_a_value_or_unavailable_marker() {
+    let p = Process {
+      name: "demo.exe".into(),
+      ..Default::default()
+    };
+    for col in 0..LABELS.len() {
+      assert!(!p.field(col).is_empty());
+    }
+    assert_eq!(p.field(79), "demo.exe");
+    for col in 66..=78 {
+      assert_eq!(p.field(col), "—");
+    }
   }
   #[test]
   fn tree_survives_orphans_reuse_cycles_and_collapse() {

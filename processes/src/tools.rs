@@ -15,6 +15,7 @@ fn settings() -> Option<PathBuf> {
 }
 pub fn load() -> Browser {
   let mut b = Browser::default();
+  let mut new_layout = false;
   if let Some(text) = settings().and_then(|p| std::fs::read_to_string(p).ok()) {
     let mut lines = text.lines();
     for id in lines
@@ -28,6 +29,10 @@ pub fn load() -> Browser {
       }
     }
     for s in lines {
+      if s == "layout:2" {
+        new_layout = true;
+        continue;
+      }
       if let Some(value) = s.strip_prefix("width:") {
         if let Some((col, width)) = value.split_once(',') {
           if let (Ok(col), Ok(width)) = (col.parse::<usize>(), width.parse::<i32>()) {
@@ -43,17 +48,22 @@ pub fn load() -> Browser {
       }
     }
   }
+  if b.columns == [1, 2, 3, 4, 5, 6] && b.widths.is_empty() && !new_layout {
+    b.columns.clear();
+  }
   b
 }
 fn save(b: &Browser) -> std::io::Result<()> {
   let path = settings().ok_or(std::io::ErrorKind::NotFound)?;
   std::fs::create_dir_all(path.parent().unwrap())?;
   let mut text = b
-    .fields()
+    .columns
+    .iter()
+    .copied()
     .map(|n| n.to_string())
     .collect::<Vec<_>>()
     .join(" ");
-  text += &format!("\nwidth:0,{}", b.panel);
+  text += &format!("\nlayout:2\nwidth:0,{}", b.panel);
   for (id, width) in &b.widths {
     text += &format!("\nwidth:{id},{width}");
   }
@@ -116,6 +126,7 @@ pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
     add(m, 16, "Collapse all", false);
     add(m, 17, "Clear focus list", false);
     add(m, 29, "Restore all growth alerts", false);
+    add(m, 52, "Reset growth history", false);
   } else if kind == 2 {
     add(m, 35, "Search columns…", false);
     let filter = v.query.to_lowercase();
@@ -125,7 +136,10 @@ pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
       (14, 19, "CPU"),
       (19, 34, "Memory and switching"),
       (34, 44, "I/O"),
-      (44, LABELS.len(), "Details"),
+      (44, 66, "Details"),
+      (66, 74, "Disk"),
+      (74, 77, "Network"),
+      (77, 80, "Power and image"),
     ] {
       let matches = |name: &str| {
         needle.is_empty()
@@ -179,7 +193,7 @@ pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
       );
       add(m, 20, "Copy selected rows\tCtrl+C", false);
       let copy = sub(m, "Copy field");
-      for id in [0, 1, 47, 49, 50, 57, 58, 59, 60] {
+      for id in [0, 1, 79, 47, 49, 50, 57, 58, 59, 60] {
         add(copy, 300 + id, LABELS[id], false);
       }
       add(m, 24, "Show in Explorer", false);
@@ -192,6 +206,9 @@ pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
       add(m, 25, "Go to parent", false);
       add(m, 26, "Inspect process…", false);
       add(m, 27, "Select process tree", false);
+      if !p.services.is_empty() {
+        add(m, 28, "Show hosted services", b.windows.contains(&p.key()));
+      }
       if !p.windows.is_empty() {
         let list = sub(m, "Windows");
         add(list, 28, "List window titles", b.windows.contains(&p.key()));
@@ -226,6 +243,10 @@ pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
       {
         add(priority, 40 + i, name, false);
       }
+      let io = sub(m, "Set I/O priority for selection");
+      for (i, label) in ["Very low", "Low", "Normal"].iter().enumerate() {
+        add(io, 85 + i, label, false);
+      }
       let memory = sub(m, "Set memory priority for selection");
       for (i, label) in ["Very low", "Low", "Medium", "Below normal", "Normal"]
         .iter()
@@ -244,7 +265,13 @@ pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
       "Task Manager · users, affinity and diagnostics",
       false,
     );
-    add(m, 51, "Resource Monitor · handles, disk and network", false);
+    add(
+      m,
+      51,
+      "Resource Monitor · suspend, resume, files and network",
+      false,
+    );
+    add(m, 53, "Task Scheduler · manage external rules", false);
   }
   let mut pt = zeroed();
   GetCursorPos(&mut pt);
@@ -388,22 +415,34 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     }
     10 => b.hide_system = !b.hide_system,
     11 => b.only_focus = !b.only_focus,
-    12 => b.paused = !b.paused,
-    13 => b.freeze(&v.sample, &v.rows),
+    12 => {
+      b.paused = !b.paused;
+      if b.paused {
+        let _ = win.request.try_send(Request::Pause);
+      }
+    }
+    13 => b.freeze(&v.sample),
     14 => {
-      b.marks = v
-        .rows
-        .iter()
-        .filter_map(|r| r.index().map(|i| v.sample.rows[i].key()))
-        .collect();
+      b.marks = b.filtered.iter().map(|&i| v.sample.rows[i].key()).collect();
       v.selected = b.marks.iter().next().copied();
       v.hidden = false;
     }
     15 => {
       b.folded.clear();
+      v.rebuild();
+      let b = &mut v.browser;
+      b.expanded.extend(b.groups.iter().map(|g| g.id.clone()));
       b.closed.clear();
+      b.windows.extend(
+        v.sample
+          .rows
+          .iter()
+          .filter(|p| !p.windows.is_empty() || !p.services.is_empty())
+          .map(Process::key),
+      );
     }
     16 => {
+      b.expanded.clear();
       b.folded = b.groups.iter().map(|g| g.id.clone()).collect();
       b.closed = v
         .sample
@@ -476,6 +515,16 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
       }
     }
     38 => v.hidden = !v.hidden,
+    39 => {
+      if v.selected.is_some() {
+        clipboard(hwnd, &export(v, true));
+      } else {
+        clipboard(
+          hwnd,
+          &format!("{}\r\n{}", v.processor, draw::bytes(v.sample.total)),
+        );
+      }
+    }
     23 => {
       SetTimer(hwnd, 2, 3000, None);
     }
@@ -509,6 +558,10 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     }
     27 => {
       if let Some(key) = v.selected {
+        SetWindowTextW(win.edit, w!(""));
+        v.query.clear();
+        b.hide_system = false;
+        b.only_focus = false;
         b.marks = HashSet::from([key]);
         loop {
           let before = b.marks.len();
@@ -536,6 +589,7 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
       }
     }
     29 => b.ignored.clear(),
+    52 => b.warnings.clear(),
     30 => {
       if let Some(p) = v.sample.rows.iter().find(|p| Some(p.key()) == v.selected) {
         if !b.ignored.remove(&p.name) {
@@ -551,7 +605,7 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     }
     35 => {
       SetWindowTextW(win.edit, w!("columns: "));
-      SetFocus(win.edit);
+      focus_search(win.edit);
       SendMessageW(win.edit, EM_SETSEL, 9, 9);
       return;
     }
@@ -564,15 +618,19 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
       v.sort = 0;
       v.desc = false;
     }
-    40..=47 | 80..=84 => control(hwnd, v, id),
-    50 | 51 => {
+    40..=47 | 80..=87 => control(hwnd, v, id),
+    50 | 51 | 53 => {
       if let Some(dir) = std::env::var_os("SystemRoot") {
-        let exe = PathBuf::from(dir).join("System32").join(if id == 50 {
-          "Taskmgr.exe"
-        } else {
-          "resmon.exe"
-        });
-        if Command::new(exe).spawn().is_err() {
+        let system = PathBuf::from(dir).join("System32");
+        let mut tool = Command::new(system.join(match id {
+          50 => "Taskmgr.exe",
+          51 => "resmon.exe",
+          _ => "mmc.exe",
+        }));
+        if id == 53 {
+          tool.arg(system.join("taskschd.msc"));
+        }
+        if tool.spawn().is_err() {
           alert(hwnd, "Windows could not open this tool.");
         }
       }
@@ -581,10 +639,10 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
       b.interval = id - 70;
       SetTimer(hwnd, 1, PACE[b.interval], None);
     }
-    100..=265 => {
+    100..=279 => {
       let col = id % 100;
       if b.columns.is_empty() {
-        b.columns = (1..7).collect();
+        b.columns = b.fields().collect();
       }
       if let Some(n) = b.columns.iter().position(|&a| a == col) {
         if b.columns.len() > 1 || id >= 200 {
@@ -601,10 +659,10 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
         v.sort = 0;
       }
     }
-    300..=360 => {
+    300..=379 => {
       if let Some(p) = v.selection() {
         let col = id - 300;
-        let value = if col >= 57 {
+        let value = if (57..=60).contains(&col) {
           let extra = info::extra(p.key(), &p.image, 1 << col);
           if col == 60 {
             extra.command
@@ -626,7 +684,7 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     }
     _ => {}
   }
-  if matches!(id, 17 | 19 | 33 | 34 | 37 | 100..=265) && save(&v.browser).is_err() {
+  if matches!(id, 17 | 19 | 33 | 34 | 37 | 100..=279) && save(&v.browser).is_err() {
     alert(hwnd, "Could not save preferences.");
   }
   v.rebuild();
@@ -695,7 +753,13 @@ unsafe fn control(hwnd: HWND, v: &View, id: usize) {
   if targets.is_empty() {
     return;
   }
-  let action = if id >= 80 {
+  let action = if id >= 85 {
+    [
+      "Set very low I/O priority",
+      "Set low I/O priority",
+      "Set normal I/O priority",
+    ][id - 85]
+  } else if id >= 80 {
     [
       "Set very low memory priority",
       "Set low memory priority",
@@ -768,6 +832,27 @@ unsafe fn apply_control(p: &Process, id: usize) -> bool {
   }
   let ok = match id {
     47 => TerminateProcess(h.0, 1),
+    85..=87 => {
+      // windows-sys exposes the information class and query, but omits the setter.
+      #[link(name = "ntdll")]
+      extern "system" {
+        fn NtSetInformationProcess(
+          process: HANDLE,
+          class: i32,
+          data: *const std::ffi::c_void,
+          len: u32,
+        ) -> i32;
+      }
+      let value = id as u32 - 85;
+      i32::from(
+        NtSetInformationProcess(
+          h.0,
+          windows_sys::Wdk::System::Threading::ProcessIoPriority,
+          (&value as *const u32).cast(),
+          4,
+        ) == 0,
+      )
+    }
     80..=84 => {
       let priority = id as u32 - 79;
       SetProcessInformation(
@@ -807,68 +892,186 @@ unsafe fn apply_control(p: &Process, id: usize) -> bool {
   };
   ok != 0
 }
+// The read-only report has its own message loop. F5 always reopens the same identity.
+unsafe extern "system" fn report_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+  match msg {
+    WM_SIZE => {
+      let edit = GetDlgItem(hwnd, 1);
+      if !edit.is_null() {
+        MoveWindow(edit, 0, 0, lp as u16 as i32, (lp >> 16) as u16 as i32, 1);
+      }
+      0
+    }
+    WM_DESTROY => {
+      PostQuitMessage(0);
+      0
+    }
+    _ => DefWindowProcW(hwnd, msg, wp, lp),
+  }
+}
 fn inspect(key: browser::Key, path: String) {
   std::thread::spawn(move || unsafe {
-    let Some(_process) = info::open(key, 0) else {
-      alert(null_mut(), "Process exited or access denied.");
-      return;
+    let instance = GetModuleHandleW(null());
+    let class = WNDCLASSW {
+      lpfnWndProc: Some(report_proc),
+      hInstance: instance,
+      hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+      lpszClassName: w!("TrayPulseProcessInspector"),
+      ..zeroed()
     };
-    let extra = info::extra(key, &path, (7 << 57) | (7 << 52));
-    let (owner, integrity) = info::identity(_process.0);
-    let mut text = format!(
-      "PID {}    {}    {}\n{}\n{}\nOwner  {owner}     Integrity  {integrity}     Elevated  {}\n\n",
-      key.0,
-      extra.arch,
-      extra.efficiency,
-      path,
-      extra.version.join("  "),
-      extra.elevated
+    RegisterClassW(&class);
+    let title = wide(&format!(
+      "Process {}    ·    F5 refresh    ·    Ctrl+A select all    ·    Esc close",
+      key.0
+    ));
+    let hwnd = CreateWindowExW(
+      0,
+      class.lpszClassName,
+      title.as_ptr(),
+      WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+      CW_USEDEFAULT,
+      CW_USEDEFAULT,
+      740,
+      600,
+      null_mut(),
+      null_mut(),
+      instance,
+      null(),
     );
-    let h = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, key.0);
-    if h != INVALID_HANDLE_VALUE {
-      let mut m = MODULEENTRY32W {
-        dwSize: size_of::<MODULEENTRY32W>() as u32,
-        ..zeroed()
-      };
-      let mut ok = Module32FirstW(h, &mut m);
-      text.push_str("Modules · first 10\n");
-      for _ in 0..10 {
-        if ok == 0 {
-          break;
-        }
-        text += &format!("{}    {} KiB\n", string(&m.szModule), m.modBaseSize / 1024);
-        ok = Module32NextW(h, &mut m);
-      }
-      CloseHandle(h);
-    } else {
-      text.push_str("Modules unavailable\n");
+    if hwnd.is_null() {
+      return;
     }
-    let h = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if h != INVALID_HANDLE_VALUE {
-      let mut t = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..zeroed()
-      };
-      let mut ok = Thread32First(h, &mut t);
-      let mut count = 0;
-      text.push_str("\nThread IDs · first 12\n");
-      while ok != 0 && count < 12 {
-        if t.th32OwnerProcessID == key.0 {
-          count += 1;
-          text += &format!("{}  ", t.th32ThreadID);
+    let edit = CreateWindowExW(
+      0,
+      w!("EDIT"),
+      null(),
+      WS_VISIBLE
+        | WS_CHILD
+        | WS_VSCROLL
+        | WS_HSCROLL
+        | (ES_READONLY | ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL) as u32,
+      0,
+      0,
+      1,
+      1,
+      hwnd,
+      1 as HMENU,
+      instance,
+      null(),
+    );
+    SendMessageW(
+      edit,
+      WM_SETFONT,
+      GetStockObject(DEFAULT_GUI_FONT) as usize,
+      0,
+    );
+    let refresh = || {
+      let report = inspection(key, &path);
+      SetWindowTextW(edit, wide(&report.replace('\n', "\r\n")).as_ptr());
+    };
+    refresh();
+    ShowWindow(hwnd, SW_SHOW);
+    SetFocus(edit);
+    let mut msg = zeroed();
+    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+      if msg.message == WM_KEYDOWN {
+        match msg.wParam as u16 {
+          VK_ESCAPE => {
+            DestroyWindow(hwnd);
+            break;
+          }
+          VK_F5 => {
+            refresh();
+            continue;
+          }
+          VK_A if GetKeyState(VK_CONTROL as i32) < 0 => {
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+            continue;
+          }
+          _ => {}
         }
-        ok = Thread32Next(h, &mut t);
       }
-      CloseHandle(h);
-    } else {
-      text.push_str("Threads unavailable");
-    }
-    if info::open(key, 0).is_some() {
-      alert(null_mut(), &text);
-    } else {
-      alert(null_mut(), "Process exited during inspection.");
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
     }
   });
+}
+unsafe fn inspection(key: browser::Key, path: &str) -> String {
+  let Some(_process) = info::open(key, 0) else {
+    return "Process exited or access denied.".into();
+  };
+  let extra = info::extra(key, path, (7 << 57) | (7 << 52));
+  let (owner, integrity) = info::identity(_process.0);
+  let mut text = format!(
+    "PID {}    {}    {}\n{}\n{}\nOwner  {owner}     Integrity  {integrity}     Elevated  {}\n\n",
+    key.0,
+    extra.arch,
+    extra.efficiency,
+    path,
+    extra.version.join("  "),
+    extra.elevated
+  );
+  let mut handles = 0;
+  if GetProcessHandleCount(_process.0, &mut handles) != 0 {
+    text += &format!("Handles  {handles}     See Resource Monitor for associated files.\n");
+  }
+  if key.0 == std::process::id() {
+    if let Ok(dir) = std::env::current_dir() {
+      text += &format!("Working directory  {}\n", dir.display());
+    }
+  } else {
+    text.push_str("Working directory unavailable for external processes.\n");
+  }
+  let h = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, key.0);
+  if h != INVALID_HANDLE_VALUE {
+    let mut m = MODULEENTRY32W {
+      dwSize: size_of::<MODULEENTRY32W>() as u32,
+      ..zeroed()
+    };
+    let mut ok = Module32FirstW(h, &mut m);
+    text.push_str("\nModules · size and path\n");
+    for _ in 0..2048 {
+      if ok == 0 {
+        break;
+      }
+      text += &format!("{} KiB    {}\n", m.modBaseSize / 1024, string(&m.szExePath));
+      ok = Module32NextW(h, &mut m);
+    }
+    if ok != 0 {
+      text.push_str("Additional modules omitted after 2,048 entries.\n");
+    }
+    CloseHandle(h);
+  } else {
+    text.push_str("Modules unavailable\n");
+  }
+  let h = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if h != INVALID_HANDLE_VALUE {
+    let mut t = THREADENTRY32 {
+      dwSize: size_of::<THREADENTRY32>() as u32,
+      ..zeroed()
+    };
+    let mut ok = Thread32First(h, &mut t);
+    let mut count = 0;
+    text.push_str("\nThreads · ID and base priority\n");
+    while ok != 0 && count < 4096 {
+      if t.th32OwnerProcessID == key.0 {
+        count += 1;
+        text += &format!("{}    {}\n", t.th32ThreadID, t.tpBasePri);
+      }
+      ok = Thread32Next(h, &mut t);
+    }
+    if ok != 0 {
+      text.push_str("Additional threads omitted after 4,096 entries.\n");
+    }
+    CloseHandle(h);
+  } else {
+    text.push_str("Threads unavailable");
+  }
+  if info::open(key, 0).is_some() {
+    text
+  } else {
+    "Process exited during inspection.".into()
+  }
 }
 
 pub unsafe fn drop_files(hwnd: HWND, wp: usize) {
@@ -1024,6 +1227,9 @@ mod tests {
         p.started -= 1;
         assert!(child.try_wait().unwrap().is_none());
         assert!(apply_control(p, 41));
+        if apply_control(p, 86) {
+          assert_eq!(info::extra(p.key(), "", 1 << 63).io, "Low");
+        }
         assert!(apply_control(p, 81));
         assert_eq!(info::extra(p.key(), "", 1 << 55).priority, "2");
         assert!(apply_control(p, 47));

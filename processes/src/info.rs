@@ -103,7 +103,11 @@ pub fn services() -> HashMap<u32, String> {
             n += 1;
           }
           if !names.is_empty() {
-            names.push_str(" · ");
+            names.push_str(if p == service.lpServiceName {
+              "\n"
+            } else {
+              " · "
+            });
           }
           names.push_str(&String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
         }
@@ -370,4 +374,48 @@ fn version(path: &str) -> [String; 3] {
       }
     })
   }
+}
+pub fn hardware() -> Vec<(&'static str, String)> {
+  let mut cards = Vec::new();
+  unsafe {
+    let mask = GetLogicalDrives();
+    for i in 0..26 {
+      if mask & (1 << i) == 0 {
+        continue;
+      }
+      let drive = format!("{}:\\", char::from(b'A' + i));
+      let path = wide(&drive);
+      if GetDriveTypeW(path.as_ptr()) != windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED
+      {
+        continue;
+      }
+      let (mut total, mut free) = (0, 0);
+      if GetDiskFreeSpaceExW(path.as_ptr(), null_mut(), &mut total, &mut free) != 0 {
+        cards.push((
+          "Storage",
+          format!(
+            "{}   {} free of {}",
+            drive,
+            draw::bytes(free as f64),
+            draw::bytes(total as f64)
+          ),
+        ));
+      }
+    }
+    let mut adapter = DISPLAY_DEVICEW {
+      cb: size_of::<DISPLAY_DEVICEW>() as u32,
+      ..zeroed()
+    };
+    let mut i = 0;
+    while EnumDisplayDevicesW(null(), i, &mut adapter, 0) != 0 {
+      if adapter.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0 {
+        let name = string(&adapter.DeviceString);
+        if !cards.iter().any(|(_, s)| s == &name) {
+          cards.push(("Graphics", name));
+        }
+      }
+      i += 1;
+    }
+  }
+  cards
 }
