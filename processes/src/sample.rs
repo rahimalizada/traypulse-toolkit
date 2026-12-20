@@ -59,6 +59,40 @@ pub struct Sample {
   pub cache_and_pool: Option<(f64, f64)>,
 }
 
+pub(super) unsafe fn query_processes(buf: &mut Vec<u64>) -> Option<()> {
+  loop {
+    let mut needed = 0;
+    let status = NtQuerySystemInformation(
+      SystemProcessInformation,
+      buf.as_mut_ptr().cast(),
+      (buf.len() * 8) as u32,
+      &mut needed,
+    );
+    if status == 0 {
+      return Some(());
+    }
+    if status != STATUS_INFO_LENGTH_MISMATCH {
+      return None;
+    }
+    buf.resize(needed as usize / 8 + 8192, 0);
+  }
+}
+pub(super) fn extract_icon(image: &str) -> std::sync::Arc<Icon> {
+  let mut small = null_mut();
+  unsafe {
+    PrivateExtractIconsW(
+      super::info::wide(image).as_ptr(),
+      0,
+      16,
+      16,
+      &mut small,
+      null_mut(),
+      1,
+      0,
+    );
+  }
+  Icon(small as usize).into()
+}
 pub fn processor_name() -> String {
   use windows_sys::Win32::System::Registry::*;
   let mut buffer = [0u16; 256];
@@ -303,22 +337,7 @@ impl Monitor {
         ));
       }
       result.uptime = GetTickCount64() / 60_000;
-      loop {
-        let mut needed = 0;
-        let status = NtQuerySystemInformation(
-          SystemProcessInformation,
-          self.buf.as_mut_ptr().cast(),
-          (self.buf.len() * 8) as u32,
-          &mut needed,
-        );
-        if status == 0 {
-          break;
-        }
-        if status != STATUS_INFO_LENGTH_MISMATCH {
-          return None;
-        }
-        self.buf.resize(needed as usize / 8 + 8192, 0);
-      }
+      query_processes(&mut self.buf)?;
     }
     let now = Instant::now();
     let seconds = self
@@ -430,22 +449,7 @@ impl Monitor {
             self
               .icons
               .entry(image.clone())
-              .or_insert_with(|| {
-                let mut small = null_mut();
-                unsafe {
-                  PrivateExtractIconsW(
-                    super::info::wide(&image).as_ptr(),
-                    0,
-                    16,
-                    16,
-                    &mut small,
-                    null_mut(),
-                    1,
-                    0,
-                  );
-                }
-                Icon(small as usize).into()
-              })
+              .or_insert_with(|| extract_icon(&image))
               .clone(),
           )
         } else {

@@ -41,7 +41,7 @@ Left-click remembers that choice and falls back to Win32 if GPUI is absent.
 Both windows share saved columns, focus lists, process data and actions.
 The default build, installers and Store package remain Win32-only.
 
-Both windows open on **Processes**. Win32 also has **Performance**, **Services** and **Startup** tabs.
+Both windows open on **Processes**. Win32 also has **Performance**, **Services**, **Startup** and **Connections** tabs.
 The other tabs are disabled. Click **Processes** to choose Apps, Tree, List or Users.
 The first three toolbar buttons switch directly between Apps, Tree and
 List. The fourth opens Columns. The three-dot button opens Tools.
@@ -153,6 +153,29 @@ Removal deletes the Run value, the file or shortcut in the Startup folder,
 or the entire scheduled task including its other triggers. Packaged apps
 can only be toggled. Unknown and policy-managed states are read-only.
 Windows may require administrator rights for changes affecting other users.
+
+## Connections (Win32)
+
+Connections shows local and remote addresses, ports, protocol, status and
+the owning process. It refreshes every two seconds while visible. Space
+pauses updates and F5 refreshes immediately.
+
+Search for an exact port or process ID, a process name, address or note.
+Use `|` for alternatives. The Protocol and Status arrows filter together.
+Click a column to sort. Use the toolbar to hide system and unowned rows
+or group by app. Enter or the arrow keys expand and collapse groups.
+TrayPulse remembers the view, expanded apps and column widths.
+
+Double-click an endpoint to inspect its process. Right-click to copy an
+address, pin an endpoint or add a note. Ctrl+C copies the row. F2 edits
+a note in the search box. Enter saves and Escape cancels. Notes and pins
+last while the endpoint remains on the open tab.
+
+Closing a connection requires confirmation and administrator rights.
+Only established IPv4 TCP connections with a verified non-system owner
+are eligible. TrayPulse checks the endpoints and creation times again
+before asking Windows to disconnect. Ending the owning process is a
+separate confirmed action that can interrupt other work.
 
 ## Keep monitor on
 

@@ -865,7 +865,7 @@ unsafe fn control(hwnd: HWND, v: &View, id: usize) {
   );
 }
 
-unsafe fn apply_control(p: &Process, id: usize) -> bool {
+pub(super) unsafe fn apply_control(p: &Process, id: usize) -> bool {
   if p.pid == std::process::id() || p.session == 0 || p.pid <= 4 {
     return false;
   }

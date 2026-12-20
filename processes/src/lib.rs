@@ -8,6 +8,7 @@ mod draw;
 mod info;
 mod tools;
 pub use browser::{Browser, Row, LABELS, MODES};
+mod connections;
 mod sample;
 mod services;
 mod startup;
@@ -398,12 +399,14 @@ fn scale(n: i32, dpi: i32) -> i32 {
 
 // One request at a time keeps slow performance counters off the message loop.
 enum Reply {
+  Connections(connections::Snapshot),
   Startup(startup::Snapshot),
   Services(services::ResultSet),
   Processes(Option<Sample>),
   Performance(performance::Frame),
 }
 enum Request {
+  Connections(Option<connections::Job>),
   Startup(Option<Box<startup::Job>>),
   Services(Option<services::Job>, bool),
   Performance,
@@ -427,6 +430,8 @@ struct Window {
   page: Option<performance::Page>,
   services: Option<services::Page>,
   startup: Option<startup::Page>,
+  connection: Option<connections::Page>,
+  connection_target: Option<browser::Key>,
   service_target: Option<(u32, String)>,
   busy: bool,
   wheel: i32,
@@ -488,11 +493,25 @@ impl Window {
       let mut perf = None;
       let mut services = None;
       let mut startup = None;
+      let mut connection = None;
       while let Ok(request) = requests.recv() {
         if !matches!(request, Request::Startup(_)) {
           startup = None;
         }
+        if !matches!(request, Request::Connections(_)) {
+          connection = None;
+        }
         let reply = match request {
+          Request::Connections(job) => {
+            services = None;
+            monitor = None;
+            perf = None;
+            Reply::Connections(
+              connection
+                .get_or_insert_with(connections::Reader::default)
+                .collect(job),
+            )
+          }
           Request::Startup(job) => {
             services = None;
             monitor = None;
@@ -555,6 +574,8 @@ impl Window {
       page: None,
       services: None,
       startup: None,
+      connection: None,
+      connection_target: None,
       service_target: None,
       busy: false,
       wheel: 0,
@@ -570,7 +591,9 @@ impl Window {
     if !self.busy {
       self.busy = self
         .request
-        .try_send(if let Some(p) = &self.startup {
+        .try_send(if self.connection.is_some() {
+          Request::Connections(None)
+        } else if let Some(p) = &self.startup {
           if p.next.is_some_and(|t| t > std::time::Instant::now()) {
             return;
           }
@@ -622,7 +645,35 @@ impl Window {
       tool.lpszText = self.hints.last_mut().unwrap().as_mut_ptr();
       SendMessageW(self.tips, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
     };
-    if let Some(p) = &mut self.startup {
+    if let Some(p) = &mut self.connection {
+      for (right, _, label) in connections::BUTTONS {
+        add(l.width - right - 14, 38, 28, 25, label)
+      }
+      let edges = p.edges(l);
+      for (pos, line) in p
+        .visible
+        .iter()
+        .skip(p.first)
+        .take(connections::Page::slots(l))
+        .enumerate()
+      {
+        let r = &p.rows[line.index];
+        let y = services::LIST + pos as i32 * ROW;
+        let label = format!("{}\n{}\n{}", r.app.name, r.app.label, p.note(r));
+        add(edges[0], y, edges[1] - edges[0], ROW, label.trim());
+        if line.count == 1 {
+          for i in [3, 5] {
+            let txt = r.text(i);
+            let w = edges[i + 1] - edges[i];
+            if self.paint.measure(&txt) > w - 22 {
+              add(edges[i], y, w, ROW, &txt)
+            }
+          }
+        }
+      }
+      p.hints_dirty = false;
+      add(MARGIN,STRIP,l.width-2*MARGIN,30,"Click to sort. Filter by protocol or status. Drag a divider to resize or double-click to reset.");
+    } else if let Some(p) = &mut self.startup {
       for (right, _, label) in startup::BUTTONS {
         add(l.width - right - 14, 38, 28, 25, label);
       }
@@ -702,6 +753,8 @@ impl Window {
           "Browse and manage Windows services"
         } else if name == "Startup" {
           "Manage startup items"
+        } else if name == "Connections" {
+          "Inspect network connections and ports"
         } else {
           "Not available yet"
         },
@@ -709,7 +762,11 @@ impl Window {
       left += width;
     }
     add(l.width - 152, 2, 38, 31, "Keep on top");
-    if self.page.is_some() || self.services.is_some() || self.startup.is_some() {
+    if self.page.is_some()
+      || self.services.is_some()
+      || self.startup.is_some()
+      || self.connection.is_some()
+    {
       return;
     }
     for slot in 0..SLOTS {
@@ -758,6 +815,15 @@ impl Window {
           }
           return;
         }
+        (Reply::Connections(result), _) if self.connection.is_some() => {
+          self
+            .connection
+            .as_mut()
+            .unwrap()
+            .refresh(result, self.layout);
+          self.update(hwnd);
+          return;
+        }
         (Reply::Startup(result), _) if self.startup.is_some() => {
           self.startup.as_mut().unwrap().refresh(result, self.layout);
           self.update(hwnd);
@@ -768,11 +834,17 @@ impl Window {
           self.update(hwnd);
           return;
         }
-        (Reply::Processes(sample), None) if self.services.is_none() && self.startup.is_none() => {
+        (Reply::Processes(sample), None)
+          if self.services.is_none() && self.startup.is_none() && self.connection.is_none() =>
+        {
           sample
         }
         _ => {
-          if !self.view.browser.paused && IsIconic(hwnd) == 0 {
+          if (!self.view.browser.paused
+            || self.connection_target.is_some()
+            || self.connection.as_ref().is_some_and(|p| p.loading))
+            && IsIconic(hwnd) == 0
+          {
             self.tick();
           }
           return;
@@ -784,6 +856,19 @@ impl Window {
       }
       let limited = self.view.browser.limited;
       self.view.refresh(sample);
+      if let Some(key) = self.connection_target.take() {
+        if self.view.sample.rows.iter().any(|r| r.key() == key) {
+          tools::jump(&mut self.view, key);
+          SetWindowTextW(self.edit, w!(""));
+        } else {
+          MessageBoxW(
+            hwnd,
+            w!("Connection owner exited or changed."),
+            w!("TrayPulse"),
+            MB_OK,
+          );
+        }
+      }
       if let Some((pid, name)) = self.service_target.take() {
         if let Some(key) = self
           .view
@@ -845,7 +930,11 @@ impl Window {
     MoveWindow(self.button, px(l.width - 108), px(39), px(27), px(24), 1);
     ShowWindow(
       self.button,
-      if l.width >= 950 && self.page.is_none() && self.services.is_none() && self.startup.is_none()
+      if l.width >= 950
+        && self.page.is_none()
+        && self.services.is_none()
+        && self.startup.is_none()
+        && self.connection.is_none()
       {
         SW_SHOWNA
       } else {
@@ -853,15 +942,16 @@ impl Window {
       },
     );
     SetWindowTextW(self.button, if l.side { w!("◧") } else { w!("◨") });
-    let (bar_x, bar_y, bar_bottom) = if self.services.is_some() || self.startup.is_some() {
-      (
-        l.width - MARGIN - BAR,
-        services::LIST,
-        FOOT + services::SUMMARY,
-      )
-    } else {
-      (l.end, TOP, FOOT)
-    };
+    let (bar_x, bar_y, bar_bottom) =
+      if self.services.is_some() || self.startup.is_some() || self.connection.is_some() {
+        (
+          l.width - MARGIN - BAR,
+          services::LIST,
+          FOOT + services::SUMMARY,
+        )
+      } else {
+        (l.end, TOP, FOOT)
+      };
     MoveWindow(
       self.bar,
       px(bar_x),
@@ -888,23 +978,37 @@ impl Window {
     let performance = name == "Performance";
     let services = name == "Services";
     let startup = name == "Startup";
+    let connection = name == "Connections";
     if self.page.is_some() == performance
       && self.services.is_some() == services
       && self.startup.is_some() == startup
+      && self.connection.is_some() == connection
     {
       return;
     }
     if self.services.as_ref().is_some_and(|p| p.working)
       || self.startup.as_ref().is_some_and(|p| p.working)
+      || self.connection.as_ref().is_some_and(|p| p.working)
     {
       return;
     }
     self.page = performance.then(performance::Page::default);
     self.services = services.then(services::Page::new);
     self.startup = startup.then(startup::Page::new);
+    self.connection = connection.then(connections::Page::new);
+    SetTimer(
+      hwnd,
+      1,
+      if connection {
+        2000
+      } else {
+        tools::PACE[self.view.browser.interval]
+      },
+      None,
+    );
     self.drag = None;
     KillTimer(hwnd, 2);
-    let text = if performance || services || startup {
+    let text = if performance || services || startup || connection {
       ""
     } else {
       &self.view.query
@@ -912,7 +1016,7 @@ impl Window {
     SetWindowTextW(self.edit, info::wide(text).as_ptr());
     ShowWindow(self.edit, if text.is_empty() { SW_HIDE } else { SW_SHOWNA });
     self.resize(hwnd);
-    if !self.view.browser.paused || services || startup {
+    if !self.view.browser.paused || services || startup || connection {
       self.tick();
     }
   }
@@ -939,6 +1043,12 @@ impl Window {
   }
 
   unsafe fn update(&mut self, hwnd: HWND) {
+    if self.connection.is_some() {
+      self.connection_bar();
+      if self.connection.as_ref().is_some_and(|p| p.hints_dirty) {
+        self.tooltips(hwnd);
+      }
+    }
     if self.startup.is_some() {
       self.startup_bar();
       if self.startup.as_ref().is_some_and(|p| p.hints_dirty) {
@@ -951,7 +1061,11 @@ impl Window {
         self.tooltips(hwnd);
       }
     }
-    if self.page.is_some() || self.services.is_some() || self.startup.is_some() {
+    if self.page.is_some()
+      || self.services.is_some()
+      || self.startup.is_some()
+      || self.connection.is_some()
+    {
       InvalidateRect(hwnd, null(), 0);
       return;
     }
@@ -1114,7 +1228,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       }
       WM_SIZE => {
         win.resize(hwnd);
-        SetTimer(hwnd, 1, tools::PACE[win.view.browser.interval], None);
+        SetTimer(
+          hwnd,
+          1,
+          if win.connection.is_some() {
+            2000
+          } else {
+            tools::PACE[win.view.browser.interval]
+          },
+          None,
+        );
       }
       WM_TIMER if wp == 2 => {
         KillTimer(hwnd, 2);
@@ -1132,6 +1255,71 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       WM_DROPFILES => {
         win.switch_page(hwnd, "Processes");
         tools::drop_files(hwnd, wp, &win.view);
+      }
+      WM_CONTEXTMENU if win.connection.is_some() => {
+        let mut pt = POINT {
+          x: lp as i16 as i32,
+          y: (lp >> 16) as i16 as i32,
+        };
+        if lp == -1 {
+          win.connection_action(hwnd, 5);
+        } else {
+          ScreenToClient(hwnd, &mut pt);
+          win.connection_click(hwnd, logical(pt.x), logical(pt.y), true, false);
+        }
+      }
+      WM_LBUTTONDBLCLK if win.connection.is_some() => win.connection_click(
+        hwnd,
+        logical(lp as i16 as i32),
+        logical((lp >> 16) as i16 as i32),
+        false,
+        true,
+      ),
+      WM_LBUTTONUP if win.connection.is_some() => {
+        let p = win.connection.as_mut().unwrap();
+        if let Some((col, start, width)) = p.drag.take() {
+          ReleaseCapture();
+          let change = logical(lp as i16 as i32) - start;
+          if change.abs() >= 3 {
+            p.widths[col] = (width + change).clamp(52, 900);
+            p.hints_dirty = true;
+            p.save();
+            win.update(hwnd);
+          }
+        }
+      }
+      WM_VSCROLL if win.connection.is_some() => win.connection_scroll(hwnd, (wp & 65535) as i32, 0),
+      WM_MOUSEHWHEEL if win.connection.is_some() => {}
+      WM_MOUSEWHEEL if win.connection.is_some() => {
+        win.wheel += (wp >> 16) as i16 as i32;
+        let step = win.wheel / 120;
+        win.wheel %= 120;
+        win.connection_scroll(hwnd, -1, -3 * step as isize);
+      }
+      WM_KEYDOWN if win.connection.is_some() => {
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        match wp as u16 {
+          VK_C if ctrl => win.connection_action(hwnd, 10),
+          VK_F2 => win.connection_action(hwnd, 12),
+          VK_RETURN => {
+            let p = win.connection.as_mut().unwrap();
+            if p.selected.is_some_and(|i| p.visible[i].count > 1) {
+              p.toggle(win.layout);
+              win.update(hwnd)
+            } else {
+              win.connection_action(hwnd, 4)
+            }
+          }
+          VK_DELETE => win.connection_action(hwnd, 6),
+          VK_SPACE => win.perf_action(hwnd, 6),
+          VK_F5 => win.connection_action(hwnd, 9),
+          VK_ESCAPE => win.connection_action(hwnd, 37),
+          code if !ctrl => {
+            win.connection.as_mut().unwrap().navigate(code, win.layout);
+            win.update(hwnd);
+          }
+          _ => {}
+        }
       }
       WM_CONTEXTMENU if win.startup.is_some() => {
         let mut pt = POINT {
@@ -1328,6 +1516,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       FILTER => {
         let mut buf = vec![0u16; GetWindowTextLengthW(win.edit) as usize + 1];
         let len = GetWindowTextW(win.edit, buf.as_mut_ptr(), buf.len() as i32);
+        if let Some(p) = &mut win.connection {
+          if p.editing.is_some() {
+            return 0;
+          }
+          p.query = String::from_utf16_lossy(&buf[..len as usize]);
+          p.first = 0;
+          p.rebuild(win.layout);
+          win.update(hwnd);
+          return 0;
+        }
         if let Some(p) = &mut win.startup {
           p.query = String::from_utf16_lossy(&buf[..len as usize]);
           p.first = 0;
@@ -1375,18 +1573,27 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             if (left..left + width).contains(&x) {
               match name {
                 "Processes"
-                  if win.page.is_some() || win.services.is_some() || win.startup.is_some() =>
+                  if win.page.is_some()
+                    || win.services.is_some()
+                    || win.startup.is_some()
+                    || win.connection.is_some() =>
                 {
                   win.switch_page(hwnd, "Processes")
                 }
                 "Processes" => tools::menu(hwnd, win, 0),
-                "Performance" | "Services" | "Startup" => win.switch_page(hwnd, name),
+                "Performance" | "Services" | "Startup" | "Connections" => {
+                  win.switch_page(hwnd, name)
+                }
                 _ => {}
               }
               return 0;
             }
             left += width;
           }
+        }
+        if y >= 36 && win.connection.is_some() {
+          win.connection_click(hwnd, x, y, false, false);
+          return 0;
         }
         if y >= 36 && win.startup.is_some() {
           win.startup_click(hwnd, x, y, false, false);
@@ -1654,7 +1861,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           &win.view,
           win.page.as_ref(),
           win.services.as_ref(),
-          win.startup.as_ref(),
+          (win.startup.as_ref(), win.connection.as_ref()),
         );
         EndPaint(hwnd, &ps);
       }
@@ -1719,6 +1926,22 @@ pub fn run_native() {
       let mut msg: MSG = zeroed();
       while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
         if msg.message == WM_KEYDOWN {
+          if matches!(msg.wParam as u16, VK_RETURN | VK_ESCAPE)
+            && APP.with(|a| {
+              let mut app = a.borrow_mut();
+              if let Some(win) = app
+                .as_mut()
+                .filter(|w| w.connection.as_ref().is_some_and(|p| p.editing.is_some()))
+              {
+                win.finish_note(hwnd, msg.wParam as u16 == VK_RETURN);
+                true
+              } else {
+                false
+              }
+            })
+          {
+            continue;
+          }
           match msg.wParam as u16 {
             VK_F if GetKeyState(VK_CONTROL as i32) < 0 => {
               focus_search(edit);

@@ -1,6 +1,7 @@
 //! Paint one band at a time so the back buffer stays small on tall displays.
 use super::*;
 mod charts;
+mod connection_table;
 mod service_table;
 mod startup_table;
 
@@ -430,7 +431,10 @@ impl Painter {
   }
 
   unsafe fn icon(&self, p: &Process, x: i32) {
-    if let Some(icon) = p.icon.as_ref().filter(|i| i.0 != 0) {
+    self.app_icon(p.icon.as_deref(), x);
+  }
+  unsafe fn app_icon(&self, icon: Option<&sample::Icon>, x: i32) {
+    if let Some(icon) = icon.filter(|i| i.0 != 0) {
       DrawIconEx(
         self.dc,
         self.px(x),
@@ -869,9 +873,11 @@ impl Painter {
     v: &View,
     page: Option<&performance::Page>,
     services: Option<&services::Page>,
-    startup: Option<&startup::Page>,
+    (startup, connection): (Option<&startup::Page>, Option<&connections::Page>),
   ) {
-    let empty = if let Some(p) = startup {
+    let empty = if let Some(p) = connection {
+      p.query.is_empty() && p.editing.is_none()
+    } else if let Some(p) = startup {
       p.query.is_empty()
     } else {
       services.map_or_else(
@@ -918,7 +924,9 @@ impl Painter {
     self.text("\u{E721}", [center - 152, 6, 24, 26], 5, c.muted, DT_CENTER);
     if empty {
       self.text(
-        if startup.is_some() {
+        if connection.is_some() {
+          "Port, address or process, e.g. 8080"
+        } else if startup.is_some() {
           "Search name, publisher or command"
         } else if let Some(s) = services {
           s.column
@@ -957,7 +965,9 @@ impl Painter {
     let mut left = MARGIN;
     for (name, width) in tabs(l.width) {
       let selected = name
-        == if startup.is_some() {
+        == if connection.is_some() {
+          "Connections"
+        } else if startup.is_some() {
           "Startup"
         } else if services.is_some() {
           "Services"
@@ -977,6 +987,10 @@ impl Painter {
         self.tile([left + width / 2 - 7, 60, 14, 3], 3, 0x1584ee, 0x1584ee);
       }
       left += width;
+    }
+    if let Some(p) = connection {
+      self.connection_table(out, l, v, p);
+      return;
     }
     if let Some(p) = startup {
       self.startup_table(out, l, v, p);
