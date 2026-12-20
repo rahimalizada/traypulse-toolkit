@@ -340,13 +340,7 @@ impl Painter {
           DT_LEFT,
         );
       }
-      let note = match i {
-        0 => format!("{} logical CPUs", v.sample.cores),
-        1 => value.map_or(String::new(), |n| format!("{:.0}%", 100. * n / max)),
-        2 => "Read + write".into(),
-        3 => "In + out".into(),
-        _ => "Peak engine".into(),
-      };
+      let note = v.card_note(i);
       self.text(&note, [x + 12, 57, w - 18, 18], 1, c.muted, DT_LEFT);
       SetDCPenColor(self.dc, rgb(color));
       let mut points = [POINT { x: 0, y: 0 }; 60];
@@ -506,7 +500,13 @@ impl Painter {
         } else {
           self.tile([MARGIN + 25, 9, 7, 7], 3, color, color);
         }
-        let name = if app { p.friendly() } else { &group.label };
+        let name = if app {
+          p.friendly()
+        } else if group.label == "Background" {
+          "Background processes"
+        } else {
+          &group.label
+        };
         let len =
           (self.measure(name) + if app { 1 } else { 12 }).min((l.column(1) - left - 40).max(20));
         self.text(
@@ -555,19 +555,7 @@ impl Painter {
             continue;
           }
           if app && !selected {
-            let amount = match col {
-              2 => group.sum[2] / 20.,
-              3 => group.sum[3] / 2147483648.,
-              66 | 67 | 74 => {
-                group
-                  .members
-                  .iter()
-                  .filter_map(|&n| v.sample.rows[n].activity[col - 66])
-                  .sum::<f64>()
-                  / 10485760.
-              }
-              _ => 0.,
-            };
+            let amount = v.app_heat(i, col);
             if amount > 0. {
               self.fill(
                 l.column(slot),
@@ -942,15 +930,21 @@ impl Painter {
         DT_CENTER,
       );
     }
-    self.text("Processes", [18, 35, 84, 30], 2, c.text, DT_LEFT);
-    self.fill(35, 60, 15, 3, 0x1584ee);
-    self.text(
-      &format!("{}  ⌄", MODES[v.browser.mode]),
-      [99, 35, 76, 30],
-      0,
-      c.muted,
-      DT_LEFT,
-    );
+    let mut left = MARGIN;
+    for (name, width) in tabs(l.width) {
+      let selected = name == "Processes";
+      self.text(
+        name,
+        [left, 35, width, 30],
+        0,
+        if selected { c.text } else { c.muted },
+        DT_CENTER,
+      );
+      if selected {
+        self.tile([left + width / 2 - 7, 60, 14, 3], 3, 0x1584ee, 0x1584ee);
+      }
+      left += width;
+    }
     for (i, (right, s)) in [
       (292, "\u{ECA5}"),
       (260, "\u{E8D4}"),
@@ -1010,50 +1004,52 @@ impl Painter {
     if l.side {
       self.sidebar(out, l, v);
     }
-    let up = v.sample.uptime;
-    let threads: u32 = v.sample.rows.iter().map(|p| p.threads).sum();
-    let handles: u32 = v.sample.rows.iter().map(|p| p.handles).sum();
-    let mut status = format!(
-      "Threads  {threads}       Handles  {handles}       Up time  {}d {}h {}m",
-      up / 1440,
-      up / 60 % 24,
-      up % 60
-    );
-    if let Some(code) = v.sample.activity_error {
-      if code == ERROR_ACCESS_DENIED {
-        status.push_str("       Windows denied per-process disk and network access");
-      } else {
-        status += &format!("       Per-process activity unavailable (Windows {code})");
-      }
-    }
     self.fill(0, 0, l.width + 1, FOOT + 2, c.base);
+    self.tile([MARGIN, 4, 52, 16], 14, c.base, c.line);
     self.text(
-      &status,
-      [MARGIN + 5, 0, l.width - 205, FOOT],
+      concat!("v", env!("CARGO_PKG_VERSION")),
+      [MARGIN, 3, 52, 18],
+      1,
+      c.muted,
+      DT_CENTER,
+    );
+    self.text(
+      &v.status(),
+      [
+        77,
+        0,
+        l.width
+          - 332
+          - if v.sample.activity_error.is_some() {
+            120
+          } else {
+            0
+          },
+        FOOT,
+      ],
       1,
       c.muted,
       DT_LEFT,
     );
-    self.text(
-      if v.browser.paused {
-        "Paused · F5 to refresh"
-      } else if !v.browser.hold.is_empty() {
-        "Sort order held"
-      } else if v.failed {
-        "Update failed"
-      } else {
-        [
-          "●  Updates every second",
-          "●  Every 2 seconds",
-          "●  Every 5 seconds",
-          "●  Every 500 ms",
-        ][v.browser.interval]
-      },
-      [l.width - 201, 0, 185, FOOT],
-      1,
-      c.muted,
-      DT_RIGHT,
-    );
+    let x = l.width - 248;
+    self.tile([x, 4, 132, 16], 14, c.base, c.line);
+    self.tile([x + 7, 10, 5, 5], 5, 0x1684ef, 0x1684ef);
+    self.text(v.cadence(), [x + 16, 0, 114, FOOT], 1, c.muted, DT_LEFT);
+    self.tile([x + 140, 4, 98, 16], 14, c.base, c.line);
+    self.text(v.access(), [x + 140, 0, 98, FOOT], 1, c.muted, DT_CENTER);
+    if let Some(code) = v.sample.activity_error {
+      self.text(
+        if code == ERROR_ACCESS_DENIED {
+          "Limited counters"
+        } else {
+          "Activity unavailable"
+        },
+        [x - 120, 0, 114, FOOT],
+        1,
+        c.muted,
+        DT_RIGHT,
+      );
+    }
     self.copy(out, 0, bottom, l.width + 1, FOOT + 1);
   }
 }
@@ -1145,6 +1141,37 @@ impl View {
 }
 
 impl View {
+  pub fn card_note(&self, i: usize) -> String {
+    let v = self;
+    let value = self.sample.values[i];
+    let max = self.sample.total.max(1.);
+    match i {
+      0 => format!("{} logical CPUs", v.sample.cores),
+      1 => value.map_or(String::new(), |n| format!("{:.0}%", 100. * n / max)),
+      2 => "Read + write".into(),
+      3 => "In + out".into(),
+      _ => "Peak engine".into(),
+    }
+  }
+
+  pub fn app_heat(&self, i: usize, col: usize) -> f64 {
+    let v = self;
+    let group = &self.browser.groups[i];
+    match col {
+      2 => group.sum[2] / 20.,
+      3 => group.sum[3] / 2147483648.,
+      4 | 5 => group.sum[col] / 10485760.,
+      66 | 67 | 74 => {
+        group
+          .members
+          .iter()
+          .filter_map(|&n| v.sample.rows[n].activity[col - 66])
+          .sum::<f64>()
+          / 10485760.
+      }
+      _ => 0.,
+    }
+  }
   pub fn group_cell(&self, i: usize, col: usize, app: bool) -> String {
     let v = self;
     let group = &self.browser.groups[i];

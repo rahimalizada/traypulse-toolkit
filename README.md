@@ -41,10 +41,13 @@ Left-click remembers that choice and falls back to Win32 if GPUI is absent.
 Both windows share saved columns, focus lists, process data and actions.
 The default build, installers and Store package remain Win32-only.
 
-The following mouse and keyboard instructions describe the Win32 window.
-GPUI Kit offers the same view, Tools and Columns menus above the table.
+Both windows open on **Processes**. The other eight tabs are visible but
+disabled. Click **Processes** to choose Apps, Tree, List or Users.
+The first three toolbar buttons switch directly between Apps, Tree and
+List. The fourth opens Columns. The three-dot button opens Tools.
 
-Choose Apps, Tree, List or Users from the top left. Expand an app to see
+The following mouse and keyboard instructions describe the Win32 window.
+Expand an app to see
 its processes, or a process to see its windows and hosted services.
 Press Ctrl+F to search by
 name, PID prefix, window title, browser role, path, session user or service.

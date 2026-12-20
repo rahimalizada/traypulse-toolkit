@@ -9,7 +9,7 @@ use windows_sys::Win32::{
 
 pub const KIT_TITLE: &str = "TrayPulse Toolkit — Processes (GPUI Kit)";
 
-fn elevated() -> Option<bool> {
+pub(crate) fn elevated() -> Option<bool> {
   unsafe {
     let mut token = null_mut();
     if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {

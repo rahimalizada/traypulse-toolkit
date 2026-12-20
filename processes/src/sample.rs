@@ -56,6 +56,7 @@ pub struct Sample {
   pub total: f64,
   pub values: [Option<f64>; 5],
   pub uptime: u64,
+  pub cache_and_pool: Option<(f64, f64)>,
 }
 
 pub fn processor_name() -> String {
@@ -286,6 +287,16 @@ impl Monitor {
       if GlobalMemoryStatusEx(&mut mem) != 0 {
         result.total = mem.ullTotalPhys as f64;
         result.values[1] = Some((mem.ullTotalPhys - mem.ullAvailPhys) as f64);
+      }
+      use windows_sys::Win32::System::ProcessStatus::{
+        K32GetPerformanceInfo, PERFORMANCE_INFORMATION,
+      };
+      let mut perf: PERFORMANCE_INFORMATION = zeroed();
+      if K32GetPerformanceInfo(&mut perf, size_of::<PERFORMANCE_INFORMATION>() as u32) != 0 {
+        result.cache_and_pool = Some((
+          (perf.SystemCache * perf.PageSize) as f64,
+          (perf.KernelPaged * perf.PageSize) as f64,
+        ));
       }
       result.uptime = GetTickCount64() / 60_000;
       loop {
@@ -632,6 +643,42 @@ mod tests {
   }
 }
 pub struct Icon(pub usize);
+impl Icon {
+  // GPUI's image atlas accepts the same BGRA layout as a 32-bit Windows DIB.
+  pub fn bgra(&self) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    if self.0 == 0 {
+      return None;
+    }
+    unsafe {
+      let mut info: BITMAPINFO = zeroed();
+      info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+      info.bmiHeader.biWidth = 16;
+      info.bmiHeader.biHeight = -16;
+      info.bmiHeader.biPlanes = 1;
+      info.bmiHeader.biBitCount = 32;
+      let dc = CreateCompatibleDC(null_mut());
+      if dc.is_null() {
+        return None;
+      }
+      let mut data = null_mut();
+      let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut data, null_mut(), 0);
+      if bmp.is_null() {
+        DeleteDC(dc);
+        return None;
+      }
+      let old = SelectObject(dc, bmp);
+      data.write_bytes(0, 1024);
+      let ok = DrawIconEx(dc, 0, 0, self.0 as HICON, 16, 16, 0, null_mut(), DI_NORMAL);
+      GdiFlush();
+      let pixels = (ok != 0).then(|| std::slice::from_raw_parts(data.cast::<u8>(), 1024).to_vec());
+      SelectObject(dc, old);
+      DeleteObject(bmp);
+      DeleteDC(dc);
+      pixels
+    }
+  }
+}
 impl Drop for Icon {
   fn drop(&mut self) {
     if self.0 != 0 {

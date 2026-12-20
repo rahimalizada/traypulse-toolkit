@@ -27,6 +27,23 @@ use windows_sys::{
   },
 };
 
+// Logical pixels. Reserve the same space for the toolbar in both renderers.
+pub fn tabs(width: i32) -> impl Iterator<Item = (&'static str, i32)> {
+  let labels = [
+    ("Processes", 55),
+    ("Performance", 70),
+    ("Services", 45),
+    ("Startup", 41),
+    ("Connections", 67),
+    ("History", 39),
+    ("Components", 69),
+    ("Settings", 44),
+    ("About", 34),
+  ];
+  let padding = ((width - 320 - labels.iter().map(|(_, w)| w).sum::<i32>()) / 9).clamp(0, 21);
+  labels.into_iter().map(move |(name, w)| (name, w + padding))
+}
+
 const READY: u32 = WM_APP + 1;
 const OWNER: u32 = WM_APP + 3;
 const FILTER: u32 = WM_APP + 2;
@@ -71,8 +88,9 @@ pub struct View {
   sums: [[f64; 7]; 3],
   pub selected: Option<(u32, i64)>,
 
-  pinned: bool,
-  tips_hidden: bool,
+  pub pinned: bool,
+  pub tips_hidden: bool,
+  admin: Option<bool>,
   processor: String,
   pub first: i32,
   side_offset: i32,
@@ -83,9 +101,71 @@ pub struct View {
 impl View {
   pub fn load() -> Self {
     Self {
+      admin: launch::elevated(),
       processor: sample::processor_name(),
       browser: tools::load(),
       ..Default::default()
+    }
+  }
+  pub fn status(&self) -> String {
+    let s = &self.sample;
+    let (threads, handles) = s.rows.iter().fold((0u64, 0u64), |(t, h), p| {
+      (t + p.threads as u64, h + p.handles as u64)
+    });
+    let memory = s.cache_and_pool.map_or_else(String::new, |(cache, pool)| {
+      format!(
+        "     Cached  {}     Paged pool  {}",
+        bytes(cache),
+        bytes(pool)
+      )
+    });
+    format!(
+      "Threads  {threads}     Handles  {handles}{memory}     Up time  {}d {}h",
+      s.uptime / 1440,
+      s.uptime / 60 % 24
+    )
+  }
+  pub fn access(&self) -> &'static str {
+    match self.admin {
+      Some(true) => "Administrator",
+      Some(false) => "Standard user",
+      None => "Access unknown",
+    }
+  }
+  pub fn cadence(&self) -> &'static str {
+    if self.failed {
+      "Update failed"
+    } else if self.browser.paused {
+      "Paused · F5 to refresh"
+    } else if !self.browser.hold.is_empty() {
+      "Sort order held"
+    } else {
+      [
+        "Updates every 1 s",
+        "Updates every 2 s",
+        "Updates every 5 s",
+        "Updates every 500 ms",
+      ][self.browser.interval]
+    }
+  }
+  pub fn toggle_pin(&mut self) {
+    unsafe {
+      if SetWindowPos(
+        GetActiveWindow(),
+        if self.pinned {
+          HWND_NOTOPMOST
+        } else {
+          HWND_TOPMOST
+        },
+        0,
+        0,
+        0,
+        0,
+        SWP_NOSIZE | SWP_NOMOVE,
+      ) != 0
+      {
+        self.pinned = !self.pinned;
+      }
     }
   }
   pub fn mask(&self) -> u128 {
@@ -488,7 +568,21 @@ impl Window {
     ] {
       add(l.width - right - 14, 38, 28, 25, label);
     }
-    add(12, 36, 145, 30, "Views, users, focus and groups");
+    let mut left = MARGIN;
+    for (name, width) in tabs(l.width) {
+      add(
+        left,
+        36,
+        width,
+        30,
+        if name == "Processes" {
+          "Views, users, focus and groups"
+        } else {
+          "Not available yet"
+        },
+      );
+      left += width;
+    }
     add(l.width - 152, 2, 38, 31, "Keep on top");
     for slot in 0..SLOTS {
       let Some(i) = self.view.browser.visible(slot) else {
@@ -874,20 +968,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
               }
               _ => {
-                win.view.pinned = !win.view.pinned;
-                SetWindowPos(
-                  hwnd,
-                  if win.view.pinned {
-                    HWND_TOPMOST
-                  } else {
-                    HWND_NOTOPMOST
-                  },
-                  0,
-                  0,
-                  0,
-                  0,
-                  SWP_NOSIZE | SWP_NOMOVE,
-                );
+                win.view.toggle_pin();
                 win.update(hwnd);
               }
             }
@@ -908,7 +989,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             212..=243 => tools::command(hwnd, win, 3),
             244..=275 => tools::command(hwnd, win, 2),
             276..=307 => tools::command(hwnd, win, 1),
-            _ if x < 140 => tools::menu(hwnd, win, 0),
+            _ if (MARGIN..MARGIN + tabs(win.layout.width).next().unwrap().1).contains(&x) => {
+              tools::menu(hwnd, win, 0)
+            }
             _ => {}
           }
         } else if y >= win.layout.height - FOOT && right <= 230 {
@@ -1176,6 +1259,15 @@ mod tests {
     }
     *sample = v.sample;
     groups
+  }
+  #[test]
+  fn tab_bar_fits_before_toolbar() {
+    for width in [850, 950, 1012, 1190, 1920] {
+      let entries = super::tabs(width).collect::<Vec<_>>();
+      assert_eq!(entries.len(), 9);
+      assert_eq!(entries[0].0, "Processes");
+      assert!(super::MARGIN + entries.iter().map(|(_, w)| w).sum::<i32>() <= width - 306);
+    }
   }
   #[test]
   fn filter_and_sort_within_groups() {

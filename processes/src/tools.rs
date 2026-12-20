@@ -399,11 +399,18 @@ impl View {
     unsafe {
       let hwnd = GetActiveWindow();
       let id = choose(hwnd, self, kind);
-      if id != 0 {
-        let paint = draw::Painter::new(GetDpiForWindow(hwnd).max(96) as i32);
-        apply(hwnd, self, id, visible, &paint);
-      }
+      self.toolbar(id, visible);
       id
+    }
+  }
+  pub fn toolbar(&mut self, id: usize, visible: usize) {
+    if matches!(id, 0 | 23) {
+      return;
+    }
+    unsafe {
+      let hwnd = GetActiveWindow();
+      let paint = draw::Painter::new(GetDpiForWindow(hwnd).max(96) as i32);
+      apply(hwnd, self, id, visible, &paint);
     }
   }
   pub fn pick_window(&mut self) {
