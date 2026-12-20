@@ -327,7 +327,7 @@ fn export(v: &View, selected: bool) -> String {
   }
   data
 }
-unsafe fn clipboard(hwnd: HWND, s: &str) {
+pub(super) unsafe fn clipboard(hwnd: HWND, s: &str) {
   let data = wide(s);
   let h = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
   if !h.is_null() {

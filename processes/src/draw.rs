@@ -1,5 +1,6 @@
 //! Paint one band at a time so the back buffer stays small on tall displays.
 use super::*;
+mod charts;
 
 const METRICS: [(&str, u32); 5] = [
   ("CPU", 0x009de5),
@@ -863,7 +864,8 @@ impl Painter {
     RestoreDC(out, save);
   }
 
-  pub unsafe fn render(&mut self, out: HDC, l: Layout, v: &View) {
+  pub unsafe fn render(&mut self, out: HDC, l: Layout, v: &View, page: Option<&performance::Page>) {
+    let empty = page.map_or_else(|| v.query.is_empty(), |p| p.search.is_empty());
     let c = self.colors;
     let bottom = l.height - FOOT;
     SetDCBrushColor(out, rgb(c.base));
@@ -898,12 +900,16 @@ impl Painter {
       [center - 155, 6, 310, 26],
       5,
       c.panel,
-      if v.query.is_empty() { c.line } else { 0x1684ef },
+      if empty { c.line } else { 0x1684ef },
     );
     self.text("\u{E721}", [center - 152, 6, 24, 26], 5, c.muted, DT_CENTER);
-    if v.query.is_empty() {
+    if empty {
       self.text(
-        "Search name, PID, path or service",
+        if page.is_some() {
+          "Search devices or addresses"
+        } else {
+          "Search name, PID, path or service"
+        },
         [center - 128, 6, 230, 26],
         0,
         c.muted,
@@ -912,7 +918,7 @@ impl Painter {
     }
     self.tile([center + 108, 11, 41, 16], 4, c.panel, c.line);
     self.text(
-      if v.query.is_empty() { "Ctrl+F" } else { "×" },
+      if empty { "Ctrl+F" } else { "×" },
       [center + 108, 10, 41, 17],
       1,
       c.muted,
@@ -932,7 +938,12 @@ impl Painter {
     }
     let mut left = MARGIN;
     for (name, width) in tabs(l.width) {
-      let selected = name == "Processes";
+      let selected = name
+        == if page.is_some() {
+          "Performance"
+        } else {
+          "Processes"
+        };
       self.text(
         name,
         [left, 35, width, 30],
@@ -944,6 +955,10 @@ impl Painter {
         self.tile([left + width / 2 - 7, 60, 14, 3], 3, 0x1584ee, 0x1584ee);
       }
       left += width;
+    }
+    if let Some(page) = page {
+      self.performance(out, l, v, page);
+      return;
     }
     for (i, (right, s)) in [
       (292, "\u{ECA5}"),

@@ -41,14 +41,13 @@ Left-click remembers that choice and falls back to Win32 if GPUI is absent.
 Both windows share saved columns, focus lists, process data and actions.
 The default build, installers and Store package remain Win32-only.
 
-Both windows open on **Processes**. The other eight tabs are visible but
-disabled. Click **Processes** to choose Apps, Tree, List or Users.
+Both windows open on **Processes**. Win32 also has a **Performance** tab.
+The other tabs are disabled. Click **Processes** to choose Apps, Tree, List or Users.
 The first three toolbar buttons switch directly between Apps, Tree and
 List. The fourth opens Columns. The three-dot button opens Tools.
 
 The following mouse and keyboard instructions describe the Win32 window.
-Expand an app to see
-its processes, or a process to see its windows and hosted services.
+Expand an app to see its processes, or a process to see its windows and hosted services.
 Press Ctrl+F to search by
 name, PID prefix, window title, browser role, path, session user or service.
 Separate alternatives with `|`. Press Esc in the field to clear it.
@@ -88,6 +87,30 @@ with `--standard` to suppress the request. The default layout falls back to
 general I/O read and write. A dash means unavailable or warming up.
 Power impact is an estimate based on the higher of CPU and GPU utilization.
 Power trend uses a one-minute exponential average. Neither measures watts.
+
+## Performance (Win32)
+
+Click **Performance** to switch from process sampling to device charts.
+Select a device on the left or use the up and down arrows. Search filters
+devices and their details, including adapter addresses. Scroll the list and
+the details separately. Click **Overview** to compare devices, then click a
+chart to inspect that device.
+
+- Click the period button to cycle through 60 seconds, 2 minutes and 5 minutes.
+  Hover over a chart to read a sample. **Fixed** uses a 100% ceiling for
+  percentages and rounded ranges for other units. **Auto** fits recent values.
+- Right-click for core filters, ordering, hiding and restoring devices.
+  Ctrl+C copies the current details or the visible overview. Adapter details
+  can include IP addresses.
+- Space pauses or resumes collection. F5 requests a sample. Esc returns to
+  Processes when the search field is inactive. Leaving Performance releases
+  device history and resets the view. No separate service is required.
+
+Windows and hardware support determine the counters, firmware details and
+drive health data available. A dash means unavailable or still warming up.
+Charge and power describe the system aggregate. Per-battery health is the
+reported full-charge capacity divided by design capacity and can exceed 100%.
+A missing SMART result does not establish drive health.
 
 ## Keep monitor on
 

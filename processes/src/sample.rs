@@ -117,7 +117,11 @@ unsafe extern "system" fn visible(hwnd: HWND, param: LPARAM) -> BOOL {
 }
 
 // Windows PDH returns one value per adapter or GPU engine instance.
-fn instances(counter: isize, buf: &mut Vec<u64>, active_only: bool) -> Option<Vec<(String, f64)>> {
+pub(super) fn instances(
+  counter: isize,
+  buf: &mut Vec<u64>,
+  active_only: bool,
+) -> Option<Vec<(String, f64)>> {
   if counter == 0 {
     return None;
   }

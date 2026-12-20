@@ -1,5 +1,6 @@
 mod activity;
 pub mod launch;
+mod performance;
 pub use draw::{bytes, metric};
 pub use tools::PACE;
 mod browser;
@@ -394,7 +395,12 @@ fn scale(n: i32, dpi: i32) -> i32 {
 }
 
 // One request at a time keeps slow performance counters off the message loop.
+enum Reply {
+  Processes(Option<Sample>),
+  Performance(performance::Frame),
+}
 enum Request {
+  Performance,
   Stop,
   Pause,
   Read(u128, Option<browser::Key>),
@@ -411,7 +417,8 @@ struct Window {
   paint: draw::Painter,
   worker: Option<std::thread::JoinHandle<()>>,
   request: SyncSender<Request>,
-  reply: Receiver<Option<Sample>>,
+  reply: Receiver<Reply>,
+  page: Option<performance::Page>,
   busy: bool,
   wheel: i32,
   drag: Option<(usize, i32, bool)>,
@@ -468,20 +475,28 @@ impl Window {
     let (results, reply) = sync_channel(1);
     let target = hwnd as usize;
     let worker = std::thread::spawn(move || {
-      let mut monitor = Monitor::new();
+      let mut monitor = None;
+      let mut perf = None;
       while let Ok(request) = requests.recv() {
-        let mask = match request {
+        let reply = match request {
           Request::Stop => break,
           Request::Pause => {
-            monitor.suspend();
+            monitor = None;
+            perf = None;
             continue;
           }
+          Request::Performance => {
+            monitor = None;
+            Reply::Performance(perf.get_or_insert_with(performance::Sampler::new).read())
+          }
           Request::Read(mask, key) => {
+            perf = None;
+            let monitor = monitor.get_or_insert_with(Monitor::new);
             monitor.details(key);
-            mask
+            Reply::Processes(monitor.sample(mask))
           }
         };
-        if results.try_send(monitor.sample(mask)).is_err() {
+        if results.try_send(reply).is_err() {
           break;
         }
         PostMessageW(target as HWND, READY, 0, 0);
@@ -501,6 +516,7 @@ impl Window {
       worker: Some(worker),
       request,
       reply,
+      page: None,
       busy: false,
       wheel: 0,
       drag: None,
@@ -515,13 +531,17 @@ impl Window {
     if !self.busy {
       self.busy = self
         .request
-        .try_send(Request::Read(
-          self.view.mask(),
-          self
-            .view
-            .selected
-            .filter(|_| self.layout.side && self.view.browser.marks.len() == 1),
-        ))
+        .try_send(if self.page.is_some() {
+          Request::Performance
+        } else {
+          Request::Read(
+            self.view.mask(),
+            self
+              .view
+              .selected
+              .filter(|_| self.layout.side && self.view.browser.marks.len() == 1),
+          )
+        })
         .is_ok();
     }
   }
@@ -556,17 +576,23 @@ impl Window {
       tool.lpszText = self.hints.last_mut().unwrap().as_mut_ptr();
       SendMessageW(self.tips, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
     };
-    for (right, label) in [
-      (292, "Group by app"),
-      (260, "Parent tree"),
-      (228, "Flat list"),
-      (196, "Columns and layout"),
-      (162, "Show focus list only"),
-      (129, "Hide or show the system session"),
-      (59, "Pick a window in three seconds"),
-      (25, "Tools and process actions"),
-    ] {
-      add(l.width - right - 14, 38, 28, 25, label);
+    if self.page.is_none() {
+      for (right, label) in [
+        (292, "Group by app"),
+        (260, "Parent tree"),
+        (228, "Flat list"),
+        (196, "Columns and layout"),
+        (162, "Show focus list only"),
+        (129, "Hide or show the system session"),
+        (59, "Pick a window in three seconds"),
+        (25, "Tools and process actions"),
+      ] {
+        add(l.width - right - 14, 38, 28, 25, label);
+      }
+    } else {
+      for (right, label) in performance::BUTTONS {
+        add(l.width - right - 28, 38, 56, 25, label);
+      }
     }
     let mut left = MARGIN;
     for (name, width) in tabs(l.width) {
@@ -576,7 +602,9 @@ impl Window {
         width,
         30,
         if name == "Processes" {
-          "Views, users, focus and groups"
+          "Processes and views"
+        } else if name == "Performance" {
+          "Live device charts"
         } else {
           "Not available yet"
         },
@@ -584,6 +612,9 @@ impl Window {
       left += width;
     }
     add(l.width - 152, 2, 38, 31, "Keep on top");
+    if self.page.is_some() {
+      return;
+    }
     for slot in 0..SLOTS {
       let Some(i) = self.view.browser.visible(slot) else {
         break;
@@ -619,8 +650,25 @@ impl Window {
   }
 
   unsafe fn receive(&mut self, hwnd: HWND) {
-    if let Ok(sample) = self.reply.try_recv() {
+    if let Ok(reply) = self.reply.try_recv() {
       self.busy = false;
+      let sample = match (reply, self.page.as_mut()) {
+        (Reply::Performance(frame), Some(page)) => {
+          page.refresh(frame, self.layout);
+          self.update(hwnd);
+          if self.view.browser.paused {
+            let _ = self.request.try_send(Request::Pause);
+          }
+          return;
+        }
+        (Reply::Processes(sample), None) => sample,
+        _ => {
+          if !self.view.browser.paused && IsIconic(hwnd) == 0 {
+            self.tick();
+          }
+          return;
+        }
+      };
       if self.view.restart_if_denied(&sample) {
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
         return;
@@ -662,7 +710,11 @@ impl Window {
     MoveWindow(self.button, px(l.width - 108), px(39), px(27), px(24), 1);
     ShowWindow(
       self.button,
-      if l.width >= 950 { SW_SHOWNA } else { SW_HIDE },
+      if l.width >= 950 && self.page.is_none() {
+        SW_SHOWNA
+      } else {
+        SW_HIDE
+      },
     );
     SetWindowTextW(self.button, if l.side { w!("◧") } else { w!("◨") });
     MoveWindow(
@@ -673,10 +725,62 @@ impl Window {
       px((l.height - TOP - FOOT).max(0)),
       1,
     );
+    ShowWindow(
+      self.bar,
+      if self.page.is_some() {
+        SW_HIDE
+      } else {
+        SW_SHOWNA
+      },
+    );
+    if let Some(p) = &mut self.page {
+      p.clamp(l);
+    }
+    self.update(hwnd);
+  }
+
+  unsafe fn switch_page(&mut self, hwnd: HWND, performance: bool) {
+    if self.page.is_some() == performance {
+      return;
+    }
+    self.page = performance.then(performance::Page::default);
+    self.drag = None;
+    KillTimer(hwnd, 2);
+    let text = if performance { "" } else { &self.view.query };
+    SetWindowTextW(self.edit, info::wide(text).as_ptr());
+    ShowWindow(self.edit, if text.is_empty() { SW_HIDE } else { SW_SHOWNA });
+    self.resize(hwnd);
+    if !self.view.browser.paused {
+      self.tick();
+    }
+  }
+
+  unsafe fn perf_action(&mut self, hwnd: HWND, cmd: usize) {
+    match cmd {
+      5 => {
+        if let Some(p) = &self.page {
+          tools::clipboard(hwnd, &p.export());
+        }
+      }
+      6 => {
+        self.view.browser.paused = !self.view.browser.paused;
+        if self.view.browser.paused {
+          let _ = self.request.try_send(Request::Pause);
+        } else {
+          self.tick();
+        }
+      }
+      7 => self.tick(),
+      _ => {}
+    }
     self.update(hwnd);
   }
 
   unsafe fn update(&mut self, hwnd: HWND) {
+    if self.page.is_some() {
+      InvalidateRect(hwnd, null(), 0);
+      return;
+    }
     let page = self.layout.page();
     let count = self.view.rows.len() as i32;
     self.view.first = self.view.first.clamp(0, (count - page).max(0));
@@ -816,9 +920,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     WM_LBUTTONDOWN => {
       SetFocus(hwnd);
     }
-    OWNER | WM_LBUTTONUP | WM_MOUSEHWHEEL | WM_CONTEXTMENU | WM_DROPFILES | WM_SIZE | WM_TIMER
-    | READY | WM_APP | FILTER | WM_PAINT | WM_VSCROLL | WM_MOUSEWHEEL | WM_KEYDOWN
-    | WM_SETTINGCHANGE | WM_CTLCOLOREDIT => {}
+    WM_MOUSEMOVE | OWNER | WM_LBUTTONUP | WM_MOUSEHWHEEL | WM_CONTEXTMENU | WM_DROPFILES
+    | WM_SIZE | WM_TIMER | READY | WM_APP | FILTER | WM_PAINT | WM_VSCROLL | WM_MOUSEWHEEL
+    | WM_KEYDOWN | WM_SETTINGCHANGE | WM_CTLCOLOREDIT => {}
     _ => return DefWindowProcW(hwnd, msg, wp, lp),
   }
   APP.with(|app| {
@@ -851,7 +955,34 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           win.tick();
         }
       }
-      WM_DROPFILES => tools::drop_files(hwnd, wp, &win.view),
+      WM_DROPFILES => {
+        win.switch_page(hwnd, false);
+        tools::drop_files(hwnd, wp, &win.view);
+      }
+      WM_MOUSEMOVE if win.page.is_some() => {
+        let x = logical(lp as i16 as i32);
+        let y = logical((lp >> 16) as i16 as i32);
+        let p = win.page.as_mut().unwrap();
+        let hover = (x >= performance::RAIL && y >= STRIP).then_some((x, y));
+        if p.hover != hover {
+          p.hover = hover;
+          win.update(hwnd);
+        }
+      }
+      WM_CONTEXTMENU if win.page.is_some() => {
+        let mut pt = POINT {
+          x: lp as i16 as i32,
+          y: (lp >> 16) as i16 as i32,
+        };
+        ScreenToClient(hwnd, &mut pt);
+        let cmd =
+          win
+            .page
+            .as_mut()
+            .unwrap()
+            .click(hwnd, win.layout, logical(pt.x), logical(pt.y), true);
+        win.perf_action(hwnd, cmd);
+      }
       OWNER => {
         if win.view.poll_owners() {
           SetWindowTextW(win.edit, w!(""));
@@ -911,6 +1042,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       FILTER => {
         let mut buf = vec![0u16; GetWindowTextLengthW(win.edit) as usize + 1];
         let len = GetWindowTextW(win.edit, buf.as_mut_ptr(), buf.len() as i32);
+        if let Some(p) = &mut win.page {
+          p.search = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+          p.first = 0;
+          p.offset = 0;
+          p.clamp(win.layout);
+          win.update(hwnd);
+          return 0;
+        }
         if win.view.query.is_empty() {
           win.view.browser.saved_scroll = win.view.first;
         }
@@ -930,6 +1069,28 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         let x = logical(lp as i16 as i32);
         let y = logical((lp >> 16) as i16 as i32);
         let center = win.layout.width / 2;
+        if (36..STRIP).contains(&y) {
+          let mut left = MARGIN;
+          for (name, width) in tabs(win.layout.width) {
+            if (left..left + width).contains(&x) {
+              match name {
+                "Processes" if win.page.is_some() => win.switch_page(hwnd, false),
+                "Processes" => tools::menu(hwnd, win, 0),
+                "Performance" => win.switch_page(hwnd, true),
+                _ => {}
+              }
+              return 0;
+            }
+            left += width;
+          }
+        }
+        if y >= 36 {
+          if let Some(p) = &mut win.page {
+            let cmd = p.click(hwnd, win.layout, x, y, false);
+            win.perf_action(hwnd, cmd);
+            return 0;
+          }
+        }
         if win.layout.side && (x - win.layout.end - BAR).abs() <= 6 && y >= HEADER {
           win.drag = Some((0, x, true));
           SetCapture(hwnd);
@@ -989,9 +1150,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             212..=243 => tools::command(hwnd, win, 3),
             244..=275 => tools::command(hwnd, win, 2),
             276..=307 => tools::command(hwnd, win, 1),
-            _ if (MARGIN..MARGIN + tabs(win.layout.width).next().unwrap().1).contains(&x) => {
-              tools::menu(hwnd, win, 0)
-            }
             _ => {}
           }
         } else if y >= win.layout.height - FOOT && right <= 230 {
@@ -1055,6 +1213,50 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           }
           win.resize(hwnd);
         }
+      }
+      WM_MOUSEHWHEEL | WM_VSCROLL if win.page.is_some() => {}
+      WM_MOUSEWHEEL if win.page.is_some() => {
+        let mut pt = POINT {
+          x: lp as i16 as i32,
+          y: (lp >> 16) as i16 as i32,
+        };
+        ScreenToClient(hwnd, &mut pt);
+        win.wheel += (wp >> 16) as i16 as i32;
+        let steps = -(win.wheel / 120) as isize;
+        win.wheel %= 120;
+        let p = win.page.as_mut().unwrap();
+        if logical(pt.x) < performance::RAIL {
+          p.first = p.first.saturating_add_signed(steps * 2);
+        } else {
+          p.offset = p.offset.saturating_add_signed(steps * 72);
+        }
+        p.clamp(win.layout);
+        win.update(hwnd);
+      }
+      WM_KEYDOWN if win.page.is_some() => {
+        let p = win.page.as_mut().unwrap();
+        let cmd = match wp as u16 {
+          VK_C if GetKeyState(VK_CONTROL as i32) < 0 => 5,
+          VK_F5 => 7,
+          VK_SPACE => 6,
+          VK_UP | VK_DOWN => {
+            p.step(win.layout, if wp as u16 == VK_UP { -1 } else { 1 });
+            0
+          }
+          VK_PRIOR | VK_NEXT => {
+            p.offset =
+              p.offset
+                .saturating_add_signed(if wp as u16 == VK_PRIOR { -260 } else { 260 });
+            p.clamp(win.layout);
+            0
+          }
+          VK_ESCAPE => {
+            win.switch_page(hwnd, false);
+            return 0;
+          }
+          _ => return DefWindowProcW(hwnd, msg, wp, lp),
+        };
+        win.perf_action(hwnd, cmd);
       }
       WM_MOUSEHWHEEL => tools::command(hwnd, win, if (wp >> 16) as i16 > 0 { 32 } else { 31 }),
       WM_VSCROLL => {
@@ -1134,7 +1336,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       WM_PAINT => {
         let mut ps: PAINTSTRUCT = zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
-        win.paint.render(dc, win.layout, &win.view);
+        win
+          .paint
+          .render(dc, win.layout, &win.view, win.page.as_ref());
         EndPaint(hwnd, &ps);
       }
       _ => {}
