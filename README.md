@@ -41,7 +41,7 @@ Left-click remembers that choice and falls back to Win32 if GPUI is absent.
 Both windows share saved columns, focus lists, process data and actions.
 The default build, installers and Store package remain Win32-only.
 
-Both windows open on **Processes**. Win32 also has a **Performance** tab.
+Both windows open on **Processes**. Win32 also has **Performance** and **Services** tabs.
 The other tabs are disabled. Click **Processes** to choose Apps, Tree, List or Users.
 The first three toolbar buttons switch directly between Apps, Tree and
 List. The fourth opens Columns. The three-dot button opens Tools.
@@ -111,6 +111,27 @@ drive health data available. A dash means unavailable or still warming up.
 Charge and power describe the system aggregate. Per-battery health is the
 reported full-charge capacity divided by design capacity and can exceed 100%.
 A missing SMART result does not establish drive health.
+
+## Services (Win32)
+
+Press Ctrl+F to search by display name, internal name, PID, state, startup
+type or description. Search for `packaged` or `protected` to find those
+services. Click a header to sort, use the arrow beside Status for Running
+or Stopped, or right-click a header to restrict search to one column.
+Esc clears filters when the table has focus. Drag a divider to resize a
+column or double-click it to reset its width.
+
+With the list focused, type a letter or digit repeatedly to cycle through
+matching display names. Enter opens the host in Processes. Ctrl+C copies a
+row. Right-click for details, dependencies, copying the service name,
+Windows Services and service controls. Space pauses updates. F5 reloads
+configuration and status.
+
+Start, stop, restart, startup changes and deletion require confirmation.
+Windows controls access. TrayPulse does not stop dependent services or
+override launch protection. Deletion removes the service registration
+and configuration, leaving the executable in place. Windows can defer
+removal until the service stops and open handles close.
 
 ## Keep monitor on
 

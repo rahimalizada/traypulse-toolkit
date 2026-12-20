@@ -1,6 +1,7 @@
 //! Paint one band at a time so the back buffer stays small on tall displays.
 use super::*;
 mod charts;
+mod service_table;
 
 const METRICS: [(&str, u32); 5] = [
   ("CPU", 0x009de5),
@@ -864,8 +865,18 @@ impl Painter {
     RestoreDC(out, save);
   }
 
-  pub unsafe fn render(&mut self, out: HDC, l: Layout, v: &View, page: Option<&performance::Page>) {
-    let empty = page.map_or_else(|| v.query.is_empty(), |p| p.search.is_empty());
+  pub unsafe fn render(
+    &mut self,
+    out: HDC,
+    l: Layout,
+    v: &View,
+    page: Option<&performance::Page>,
+    services: Option<&services::Page>,
+  ) {
+    let empty = services.map_or_else(
+      || page.map_or_else(|| v.query.is_empty(), |p| p.search.is_empty()),
+      |p| p.query.is_empty(),
+    );
     let c = self.colors;
     let bottom = l.height - FOOT;
     SetDCBrushColor(out, rgb(c.base));
@@ -905,7 +916,10 @@ impl Painter {
     self.text("\u{E721}", [center - 152, 6, 24, 26], 5, c.muted, DT_CENTER);
     if empty {
       self.text(
-        if page.is_some() {
+        if let Some(s) = services {
+          s.column
+            .map_or("Search name, description or PID", |i| services::COLUMNS[i])
+        } else if page.is_some() {
           "Search devices or addresses"
         } else {
           "Search name, PID, path or service"
@@ -939,7 +953,9 @@ impl Painter {
     let mut left = MARGIN;
     for (name, width) in tabs(l.width) {
       let selected = name
-        == if page.is_some() {
+        == if services.is_some() {
+          "Services"
+        } else if page.is_some() {
           "Performance"
         } else {
           "Processes"
@@ -955,6 +971,10 @@ impl Painter {
         self.tile([left + width / 2 - 7, 60, 14, 3], 3, 0x1584ee, 0x1584ee);
       }
       left += width;
+    }
+    if let Some(s) = services {
+      self.service_table(out, l, v, s);
+      return;
     }
     if let Some(page) = page {
       self.performance(out, l, v, page);

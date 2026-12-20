@@ -9,6 +9,7 @@ mod info;
 mod tools;
 pub use browser::{Browser, Row, LABELS, MODES};
 mod sample;
+mod services;
 
 pub use sample::{Monitor, Process, Sample};
 use std::{
@@ -396,10 +397,12 @@ fn scale(n: i32, dpi: i32) -> i32 {
 
 // One request at a time keeps slow performance counters off the message loop.
 enum Reply {
+  Services(services::ResultSet),
   Processes(Option<Sample>),
   Performance(performance::Frame),
 }
 enum Request {
+  Services(Option<services::Job>, bool),
   Performance,
   Stop,
   Pause,
@@ -419,6 +422,8 @@ struct Window {
   request: SyncSender<Request>,
   reply: Receiver<Reply>,
   page: Option<performance::Page>,
+  services: Option<services::Page>,
+  service_target: Option<(u32, String)>,
   busy: bool,
   wheel: i32,
   drag: Option<(usize, i32, bool)>,
@@ -477,19 +482,32 @@ impl Window {
     let worker = std::thread::spawn(move || {
       let mut monitor = None;
       let mut perf = None;
+      let mut services = None;
       while let Ok(request) = requests.recv() {
         let reply = match request {
           Request::Stop => break,
           Request::Pause => {
+            services = None;
             monitor = None;
             perf = None;
             continue;
           }
+          Request::Services(job, force) => {
+            monitor = None;
+            perf = None;
+            Reply::Services(
+              services
+                .get_or_insert_with(services::Reader::default)
+                .collect(job, force),
+            )
+          }
           Request::Performance => {
+            services = None;
             monitor = None;
             Reply::Performance(perf.get_or_insert_with(performance::Sampler::new).read())
           }
           Request::Read(mask, key) => {
+            services = None;
             perf = None;
             let monitor = monitor.get_or_insert_with(Monitor::new);
             monitor.details(key);
@@ -517,6 +535,8 @@ impl Window {
       request,
       reply,
       page: None,
+      services: None,
+      service_target: None,
       busy: false,
       wheel: 0,
       drag: None,
@@ -531,7 +551,9 @@ impl Window {
     if !self.busy {
       self.busy = self
         .request
-        .try_send(if self.page.is_some() {
+        .try_send(if let Some(p) = &mut self.services {
+          Request::Services(None, std::mem::take(&mut p.force))
+        } else if self.page.is_some() {
           Request::Performance
         } else {
           Request::Read(
@@ -576,7 +598,30 @@ impl Window {
       tool.lpszText = self.hints.last_mut().unwrap().as_mut_ptr();
       SendMessageW(self.tips, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
     };
-    if self.page.is_none() {
+    if let Some(p) = &mut self.services {
+      for (right, _, label) in services::BUTTONS {
+        add(l.width - right - 14, 38, 28, 25, label);
+      }
+      let edges = p.edges(l);
+      for (pos, &n) in p
+        .visible
+        .iter()
+        .skip(p.first)
+        .take(services::Page::slots(l))
+        .enumerate()
+      {
+        let item = &p.rows[n];
+        for col in [0, 1, 3, 4, 5] {
+          let w = edges[col + 1] - edges[col];
+          let text = item.text(col);
+          if !text.is_empty() && self.paint.measure(text) > w - 24 {
+            add(edges[col], services::LIST + pos as i32 * ROW, w, ROW, text);
+          }
+        }
+      }
+      p.hints_dirty = false;
+      add(MARGIN,STRIP,l.width-2*MARGIN,30,"Click to sort. Right-click to filter a column. Drag a divider to resize or double-click to reset.");
+    } else if self.page.is_none() {
       for (right, label) in [
         (292, "Group by app"),
         (260, "Parent tree"),
@@ -605,6 +650,8 @@ impl Window {
           "Processes and views"
         } else if name == "Performance" {
           "Live device charts"
+        } else if name == "Services" {
+          "Browse and manage Windows services"
         } else {
           "Not available yet"
         },
@@ -612,7 +659,7 @@ impl Window {
       left += width;
     }
     add(l.width - 152, 2, 38, 31, "Keep on top");
-    if self.page.is_some() {
+    if self.page.is_some() || self.services.is_some() {
       return;
     }
     for slot in 0..SLOTS {
@@ -661,7 +708,12 @@ impl Window {
           }
           return;
         }
-        (Reply::Processes(sample), None) => sample,
+        (Reply::Services(result), _) if self.services.is_some() => {
+          self.services.as_mut().unwrap().refresh(result, self.layout);
+          self.update(hwnd);
+          return;
+        }
+        (Reply::Processes(sample), None) if self.services.is_none() => sample,
         _ => {
           if !self.view.browser.paused && IsIconic(hwnd) == 0 {
             self.tick();
@@ -675,6 +727,32 @@ impl Window {
       }
       let limited = self.view.browser.limited;
       self.view.refresh(sample);
+      if let Some((pid, name)) = self.service_target.take() {
+        if let Some(key) = self
+          .view
+          .sample
+          .rows
+          .iter()
+          .find(|row| {
+            row.pid == pid
+              && row
+                .services
+                .lines()
+                .any(|s| s.split(" · ").next() == Some(name.as_str()))
+          })
+          .map(Process::key)
+        {
+          tools::jump(&mut self.view, key);
+          SetWindowTextW(self.edit, w!(""));
+        } else {
+          MessageBoxW(
+            hwnd,
+            w!("The service host changed or is unavailable. Refresh Services and try again."),
+            w!("TrayPulse"),
+            MB_OK,
+          );
+        }
+      }
       if self.view.browser.paused {
         let _ = self.request.try_send(Request::Pause);
       }
@@ -710,19 +788,28 @@ impl Window {
     MoveWindow(self.button, px(l.width - 108), px(39), px(27), px(24), 1);
     ShowWindow(
       self.button,
-      if l.width >= 950 && self.page.is_none() {
+      if l.width >= 950 && self.page.is_none() && self.services.is_none() {
         SW_SHOWNA
       } else {
         SW_HIDE
       },
     );
     SetWindowTextW(self.button, if l.side { w!("◧") } else { w!("◨") });
+    let (bar_x, bar_y, bar_bottom) = if self.services.is_some() {
+      (
+        l.width - MARGIN - BAR,
+        services::LIST,
+        FOOT + services::SUMMARY,
+      )
+    } else {
+      (l.end, TOP, FOOT)
+    };
     MoveWindow(
       self.bar,
-      px(l.end),
-      px(TOP),
+      px(bar_x),
+      px(bar_y),
       px(BAR),
-      px((l.height - TOP - FOOT).max(0)),
+      px((l.height - bar_y - bar_bottom).max(0)),
       1,
     );
     ShowWindow(
@@ -739,18 +826,28 @@ impl Window {
     self.update(hwnd);
   }
 
-  unsafe fn switch_page(&mut self, hwnd: HWND, performance: bool) {
-    if self.page.is_some() == performance {
+  unsafe fn switch_page(&mut self, hwnd: HWND, name: &str) {
+    let performance = name == "Performance";
+    let services = name == "Services";
+    if self.page.is_some() == performance && self.services.is_some() == services {
+      return;
+    }
+    if self.services.as_ref().is_some_and(|p| p.working) {
       return;
     }
     self.page = performance.then(performance::Page::default);
+    self.services = services.then(services::Page::new);
     self.drag = None;
     KillTimer(hwnd, 2);
-    let text = if performance { "" } else { &self.view.query };
+    let text = if performance || services {
+      ""
+    } else {
+      &self.view.query
+    };
     SetWindowTextW(self.edit, info::wide(text).as_ptr());
     ShowWindow(self.edit, if text.is_empty() { SW_HIDE } else { SW_SHOWNA });
     self.resize(hwnd);
-    if !self.view.browser.paused {
+    if !self.view.browser.paused || services {
       self.tick();
     }
   }
@@ -777,7 +874,13 @@ impl Window {
   }
 
   unsafe fn update(&mut self, hwnd: HWND) {
-    if self.page.is_some() {
+    if self.services.is_some() {
+      self.service_bar();
+      if self.services.as_ref().is_some_and(|p| p.hints_dirty) {
+        self.tooltips(hwnd);
+      }
+    }
+    if self.page.is_some() || self.services.is_some() {
       InvalidateRect(hwnd, null(), 0);
       return;
     }
@@ -920,9 +1023,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     WM_LBUTTONDOWN => {
       SetFocus(hwnd);
     }
-    WM_MOUSEMOVE | OWNER | WM_LBUTTONUP | WM_MOUSEHWHEEL | WM_CONTEXTMENU | WM_DROPFILES
-    | WM_SIZE | WM_TIMER | READY | WM_APP | FILTER | WM_PAINT | WM_VSCROLL | WM_MOUSEWHEEL
-    | WM_KEYDOWN | WM_SETTINGCHANGE | WM_CTLCOLOREDIT => {}
+    WM_LBUTTONDBLCLK | WM_MOUSEMOVE | OWNER | WM_LBUTTONUP | WM_MOUSEHWHEEL | WM_CONTEXTMENU
+    | WM_DROPFILES | WM_SIZE | WM_TIMER | READY | WM_APP | FILTER | WM_PAINT | WM_VSCROLL
+    | WM_MOUSEWHEEL | WM_KEYDOWN | WM_SETTINGCHANGE | WM_CTLCOLOREDIT => {}
     _ => return DefWindowProcW(hwnd, msg, wp, lp),
   }
   APP.with(|app| {
@@ -956,8 +1059,64 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
       }
       WM_DROPFILES => {
-        win.switch_page(hwnd, false);
+        win.switch_page(hwnd, "Processes");
         tools::drop_files(hwnd, wp, &win.view);
+      }
+      WM_CONTEXTMENU if win.services.is_some() => {
+        let mut pt = POINT {
+          x: lp as i16 as i32,
+          y: (lp >> 16) as i16 as i32,
+        };
+        if lp == -1 {
+          win.service_action(hwnd, 5);
+        } else {
+          ScreenToClient(hwnd, &mut pt);
+          win.service_click(hwnd, logical(pt.x), logical(pt.y), true, false);
+        }
+      }
+      WM_LBUTTONDBLCLK if win.services.is_some() => win.service_click(
+        hwnd,
+        logical(lp as i16 as i32),
+        logical((lp >> 16) as i16 as i32),
+        false,
+        true,
+      ),
+      WM_LBUTTONUP if win.services.is_some() => {
+        let p = win.services.as_mut().unwrap();
+        if let Some((col, start, width)) = p.drag.take() {
+          ReleaseCapture();
+          let change = logical(lp as i16 as i32) - start;
+          if change.abs() >= 3 {
+            p.widths[col] = (width + change).clamp(52, 900);
+            p.hints_dirty = true;
+            p.save();
+            win.update(hwnd);
+          }
+        }
+      }
+      WM_VSCROLL if win.services.is_some() => win.service_scroll(hwnd, (wp & 65535) as i32, 0),
+      WM_MOUSEHWHEEL if win.services.is_some() => {}
+      WM_MOUSEWHEEL if win.services.is_some() => {
+        win.wheel += (wp >> 16) as i16 as i32;
+        let step = win.wheel / 120;
+        win.wheel %= 120;
+        win.service_scroll(hwnd, -1, -3 * step as isize);
+      }
+      WM_KEYDOWN if win.services.is_some() => {
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        match wp as u16 {
+          VK_C if ctrl => win.service_action(hwnd, 7),
+          VK_RETURN => win.service_action(hwnd, 4),
+          VK_DELETE => win.service_action(hwnd, 14),
+          VK_SPACE => win.perf_action(hwnd, 6),
+          VK_F5 => win.service_action(hwnd, 9),
+          VK_ESCAPE => win.service_action(hwnd, 37),
+          code if !ctrl => {
+            win.services.as_mut().unwrap().navigate(code, win.layout);
+            win.update(hwnd);
+          }
+          _ => {}
+        }
       }
       WM_MOUSEMOVE if win.page.is_some() => {
         let x = logical(lp as i16 as i32);
@@ -1042,6 +1201,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       FILTER => {
         let mut buf = vec![0u16; GetWindowTextLengthW(win.edit) as usize + 1];
         let len = GetWindowTextW(win.edit, buf.as_mut_ptr(), buf.len() as i32);
+        if let Some(p) = &mut win.services {
+          p.query = String::from_utf16_lossy(&buf[..len as usize]);
+          p.first = 0;
+          p.rebuild(win.layout);
+          win.update(hwnd);
+          return 0;
+        }
         if let Some(p) = &mut win.page {
           p.search = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
           p.first = 0;
@@ -1074,15 +1240,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           for (name, width) in tabs(win.layout.width) {
             if (left..left + width).contains(&x) {
               match name {
-                "Processes" if win.page.is_some() => win.switch_page(hwnd, false),
+                "Processes" if win.page.is_some() || win.services.is_some() => {
+                  win.switch_page(hwnd, "Processes")
+                }
                 "Processes" => tools::menu(hwnd, win, 0),
-                "Performance" => win.switch_page(hwnd, true),
+                "Performance" | "Services" => win.switch_page(hwnd, name),
                 _ => {}
               }
               return 0;
             }
             left += width;
           }
+        }
+        if y >= 36 && win.services.is_some() {
+          win.service_click(hwnd, x, y, false, false);
+          return 0;
         }
         if y >= 36 {
           if let Some(p) = &mut win.page {
@@ -1251,7 +1423,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             0
           }
           VK_ESCAPE => {
-            win.switch_page(hwnd, false);
+            win.switch_page(hwnd, "Processes");
             return 0;
           }
           _ => return DefWindowProcW(hwnd, msg, wp, lp),
@@ -1336,9 +1508,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       WM_PAINT => {
         let mut ps: PAINTSTRUCT = zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
-        win
-          .paint
-          .render(dc, win.layout, &win.view, win.page.as_ref());
+        win.paint.render(
+          dc,
+          win.layout,
+          &win.view,
+          win.page.as_ref(),
+          win.services.as_ref(),
+        );
         EndPaint(hwnd, &ps);
       }
       _ => {}
@@ -1359,6 +1535,7 @@ pub fn run_native() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let instance = GetModuleHandleW(null());
     let class = WNDCLASSW {
+      style: CS_DBLCLKS,
       lpfnWndProc: Some(window_proc),
       hInstance: instance,
       hCursor: LoadCursorW(null_mut(), IDC_ARROW),
@@ -1418,6 +1595,7 @@ pub fn run_native() {
             }
             VK_A..=VK_Z | VK_0..=VK_9
               if msg.hwnd != edit
+                && !APP.with(|a| a.borrow().as_ref().is_some_and(|w| w.services.is_some()))
                 && GetKeyState(VK_CONTROL as i32) >= 0
                 && GetKeyState(VK_MENU as i32) >= 0 =>
             {
@@ -1426,7 +1604,12 @@ pub fn run_native() {
             }
             VK_TAB => {
               if msg.hwnd == edit {
-                SetFocus(GetDlgItem(hwnd, 2));
+                let button = GetDlgItem(hwnd, 2);
+                SetFocus(if IsWindowVisible(button) != 0 {
+                  button
+                } else {
+                  hwnd
+                });
               } else {
                 focus_search(edit);
               }

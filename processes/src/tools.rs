@@ -419,7 +419,7 @@ impl View {
     }
   }
 }
-fn jump(v: &mut View, key: browser::Key) {
+pub(super) fn jump(v: &mut View, key: browser::Key) {
   v.browser.mode = 2;
   v.browser.hide_system = false;
   v.browser.only_focus = false;
