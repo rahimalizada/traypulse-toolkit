@@ -8,7 +8,7 @@ const METRICS: [(&str, u32); 5] = [
   ("Network", 0x18ae74),
   ("GPU", 0xf14f87),
 ];
-pub(super) fn bytes(n: f64) -> String {
+pub fn bytes(n: f64) -> String {
   if n >= 1073741824. {
     format!("{:.1} GB", n / 1073741824.)
   } else if n >= 1048576. {
@@ -20,7 +20,7 @@ pub(super) fn bytes(n: f64) -> String {
   }
 }
 
-pub(super) fn metric(i: usize, v: Option<f64>) -> String {
+pub fn metric(i: usize, v: Option<f64>) -> String {
   match (i, v) {
     (_, None) => "—".into(),
     (0 | 4, Some(n)) => format!("{n:.0}%"),
@@ -550,52 +550,10 @@ impl Painter {
           let Some(col) = v.browser.visible(slot) else {
             continue;
           };
-          let total = match col {
-            66 | 67 | 74 => metric(
-              2,
-              group
-                .members
-                .iter()
-                .map(|&n| v.sample.rows[n].activity[col - 66])
-                .sum(),
-            ),
-            6 if app => metric(
-              4,
-              group
-                .members
-                .iter()
-                .map(|&n| v.sample.rows[n].gpu)
-                .reduce(|a, b| Some(a?.max(b?)))
-                .flatten(),
-            ),
-            2 => format!("{:.1}%", group.sum[2]),
-            3 => bytes(group.sum[3]),
-            4 | 5 => metric(2, Some(group.sum[col])),
-            64 => metric(
-              2,
-              Some(
-                group
-                  .members
-                  .iter()
-                  .map(|&i| v.sample.rows[i].number(64))
-                  .sum(),
-              ),
-            ),
-            9 | 10 | 11 | 14..=16 | 19 | 20 | 22 | 26..=43 => {
-              let n: f64 = group
-                .members
-                .iter()
-                .map(|&i| v.sample.rows[i].number(col))
-                .sum();
-              match col {
-                19 | 20 | 22 | 26 | 27 | 35..=37 => bytes(n),
-                14..=16 => format!("{n:.0}s"),
-                34 => metric(2, Some(n)),
-                _ => format!("{n:.0}"),
-              }
-            }
-            _ => continue,
-          };
+          let total = v.group_cell(i, col, app);
+          if total.is_empty() {
+            continue;
+          }
           if app && !selected {
             let amount = match col {
               2 => group.sum[2] / 20.,
@@ -745,88 +703,7 @@ impl Painter {
   }
 
   unsafe fn sidebar(&mut self, out: HDC, l: Layout, v: &View) {
-    let (title, items) = if v.browser.marks.len() > 1 {
-      let mut sum = [0.; 7];
-      let mut threads = 0;
-      let mut handles = 0;
-      for p in &v.sample.rows {
-        if v.browser.marks.contains(&p.key()) {
-          for (a, b) in sum.iter_mut().zip(values(p)) {
-            *a += b;
-          }
-          threads += p.threads;
-          handles += p.handles;
-        }
-      }
-      (
-        format!("{} selected", v.browser.marks.len()),
-        vec![
-          ("CPU", format!("{:.1}%", sum[2])),
-          ("Working set", bytes(sum[3])),
-          ("Threads", threads.to_string()),
-          ("Handles", handles.to_string()),
-          ("I/O read", metric(2, Some(sum[4]))),
-          ("I/O write", metric(2, Some(sum[5]))),
-        ],
-      )
-    } else if let Some(p) = v.selection() {
-      (
-        p.name.clone(),
-        vec![
-          ("Process ID", p.pid.to_string()),
-          (
-            "Trend",
-            v.browser
-              .warnings
-              .get(&p.key())
-              .and_then(|t| t.alert)
-              .unwrap_or("No growth alert")
-              .to_string(),
-          ),
-          ("Location", p.field(47)),
-          ("Architecture", p.field(52)),
-          ("Elevated", p.field(53)),
-          ("Description", p.field(57)),
-          ("Company", p.field(58)),
-          ("Version", p.field(59)),
-          ("CPU", format!("{:.1}%", p.cpu)),
-          ("Working set", bytes(p.memory)),
-          ("Threads", p.threads.to_string()),
-          ("Handles", p.handles.to_string()),
-          ("I/O read", metric(2, Some(p.read))),
-          ("I/O write", metric(2, Some(p.write))),
-          ("GPU", metric(4, p.gpu)),
-          ("Parent PID", p.field(7)),
-          ("Session user", p.field(48)),
-          ("Started", p.field(51)),
-          ("Services", p.field(50)),
-          ("Window", p.field(49)),
-          ("Base priority", p.field(12)),
-          ("Commit", p.field(22)),
-          ("CPU time", p.field(14)),
-        ],
-      )
-    } else {
-      let mut cards = vec![
-        (
-          "Processor",
-          format!("{}\n{} logical processors", v.processor, v.sample.cores),
-        ),
-        (
-          "Memory",
-          format!(
-            "{}   ·   {} in use",
-            bytes(v.sample.total),
-            metric(1, v.sample.values[1])
-          ),
-        ),
-      ];
-      cards.extend(v.sample.hardware.iter().cloned());
-      cards.push(("Network", metric(3, v.sample.values[3])));
-      cards.push(("Disk activity", metric(2, v.sample.values[2])));
-      ("This PC".into(), cards)
-    };
-
+    let (title, items) = v.details();
     let c = self.colors;
     let left = l.end + BAR;
     let bottom = l.height - FOOT;
@@ -1178,5 +1055,144 @@ impl Painter {
       DT_RIGHT,
     );
     self.copy(out, 0, bottom, l.width + 1, FOOT + 1);
+  }
+}
+impl View {
+  pub fn details(&self) -> (String, Vec<(&'static str, String)>) {
+    let v = self;
+    if v.browser.marks.len() > 1 {
+      let mut sum = [0.; 7];
+      let mut threads = 0;
+      let mut handles = 0;
+      for p in &v.sample.rows {
+        if v.browser.marks.contains(&p.key()) {
+          for (a, b) in sum.iter_mut().zip(values(p)) {
+            *a += b;
+          }
+          threads += p.threads;
+          handles += p.handles;
+        }
+      }
+      (
+        format!("{} selected", v.browser.marks.len()),
+        vec![
+          ("CPU", format!("{:.1}%", sum[2])),
+          ("Working set", bytes(sum[3])),
+          ("Threads", threads.to_string()),
+          ("Handles", handles.to_string()),
+          ("I/O read", metric(2, Some(sum[4]))),
+          ("I/O write", metric(2, Some(sum[5]))),
+        ],
+      )
+    } else if let Some(p) = v.selection() {
+      (
+        p.name.clone(),
+        vec![
+          ("Process ID", p.pid.to_string()),
+          (
+            "Trend",
+            v.browser
+              .warnings
+              .get(&p.key())
+              .and_then(|t| t.alert)
+              .unwrap_or("No growth alert")
+              .to_string(),
+          ),
+          ("Location", p.field(47)),
+          ("Architecture", p.field(52)),
+          ("Elevated", p.field(53)),
+          ("Description", p.field(57)),
+          ("Company", p.field(58)),
+          ("Version", p.field(59)),
+          ("CPU", format!("{:.1}%", p.cpu)),
+          ("Working set", bytes(p.memory)),
+          ("Threads", p.threads.to_string()),
+          ("Handles", p.handles.to_string()),
+          ("I/O read", metric(2, Some(p.read))),
+          ("I/O write", metric(2, Some(p.write))),
+          ("GPU", metric(4, p.gpu)),
+          ("Parent PID", p.field(7)),
+          ("Session user", p.field(48)),
+          ("Started", p.field(51)),
+          ("Services", p.field(50)),
+          ("Window", p.field(49)),
+          ("Base priority", p.field(12)),
+          ("Commit", p.field(22)),
+          ("CPU time", p.field(14)),
+        ],
+      )
+    } else {
+      let mut cards = vec![
+        (
+          "Processor",
+          format!("{}\n{} logical processors", v.processor, v.sample.cores),
+        ),
+        (
+          "Memory",
+          format!(
+            "{}   ·   {} in use",
+            bytes(v.sample.total),
+            metric(1, v.sample.values[1])
+          ),
+        ),
+      ];
+      cards.extend(v.sample.hardware.iter().cloned());
+      cards.push(("Network", metric(3, v.sample.values[3])));
+      cards.push(("Disk activity", metric(2, v.sample.values[2])));
+      ("This PC".into(), cards)
+    }
+  }
+}
+
+impl View {
+  pub fn group_cell(&self, i: usize, col: usize, app: bool) -> String {
+    let v = self;
+    let group = &self.browser.groups[i];
+    match col {
+      66 | 67 | 74 => metric(
+        2,
+        group
+          .members
+          .iter()
+          .map(|&n| v.sample.rows[n].activity[col - 66])
+          .sum(),
+      ),
+      6 if app => metric(
+        4,
+        group
+          .members
+          .iter()
+          .map(|&n| v.sample.rows[n].gpu)
+          .reduce(|a, b| Some(a?.max(b?)))
+          .flatten(),
+      ),
+      2 => format!("{:.1}%", group.sum[2]),
+      3 => bytes(group.sum[3]),
+      4 | 5 => metric(2, Some(group.sum[col])),
+      64 => metric(
+        2,
+        Some(
+          group
+            .members
+            .iter()
+            .map(|&i| v.sample.rows[i].number(64))
+            .sum(),
+        ),
+      ),
+      9 | 10 | 11 | 14..=16 | 19 | 20 | 22 | 26..=43 => {
+        let n: f64 = group
+          .members
+          .iter()
+          .map(|&i| v.sample.rows[i].number(col))
+          .sum();
+        match col {
+          19 | 20 | 22 | 26 | 27 | 35..=37 => bytes(n),
+          14..=16 => format!("{n:.0}s"),
+          34 => metric(2, Some(n)),
+          _ => format!("{n:.0}"),
+        }
+      }
+      _ => String::new(),
+    }
   }
 }

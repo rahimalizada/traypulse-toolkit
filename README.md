@@ -26,6 +26,24 @@ The installer, Store package and portable zips include `traypulse-processes.exe`
 It uses native Windows controls and pauses sampling while minimized.
 Closing the window exits the companion and leaves the tray app running.
 
+Win32 is the default. For the optional GPUI Kit window, build both packages
+from the repository root on Windows with the Windows SDK shader compiler
+available.
+
+```powershell
+cargo build --release --locked
+cargo build --release --locked -p traypulse-processes-gpui
+```
+
+Keep `traypulse-processes-gpui.exe` beside the tray executable. Right-click
+the tray icon and choose **Processes · GPUI Kit** or **Processes · Win32**.
+Left-click remembers that choice and falls back to Win32 if GPUI is absent.
+Both windows share saved columns, focus lists, process data and actions.
+The default build, installers and Store package remain Win32-only.
+
+The following mouse and keyboard instructions describe the Win32 window.
+GPUI Kit offers the same view, Tools and Columns menus above the table.
+
 Choose Apps, Tree, List or Users from the top left. Expand an app to see
 its processes, or a process to see its windows and hosted services.
 Press Ctrl+F to search by
@@ -56,9 +74,15 @@ to a process, including non-disk I/O. GPU usage shows the busiest engine.
 When a disk or network column is enabled, the companion requests a real-time
 Windows event tracing session. It aggregates byte and operation counts in
 memory without writing a trace file. Totals start with this session. Disk
-activity from threads that exit between samples may be missing. If Windows
-denies access, the default layout uses general I/O read and write instead.
-The companion never requests elevation. A dash means unavailable or warming up.
+activity from threads that exit between samples may be missing.
+
+If Windows denies access to these counters, either companion can request
+administrator access through Windows User Account Control once per launch.
+Approval restarts that companion with administrator rights, including its
+process controls. The tray app stays at its original privilege level.
+Cancel to continue with limited counters. Start either companion directly
+with `--standard` to suppress the request. The default layout falls back to
+general I/O read and write. A dash means unavailable or warming up.
 Power impact is an estimate based on the higher of CPU and GPU utilization.
 Power trend uses a one-minute exponential average. Neither measures watts.
 

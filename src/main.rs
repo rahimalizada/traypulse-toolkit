@@ -80,6 +80,9 @@ const CORES_CMD: usize = 2; // plus the index in CORE_LABELS
 const TURN_OFF_CMD: usize = 100;
 const KEEP_ON_CMD: usize = 101;
 const TASK_MANAGER_CMD: usize = 102;
+const NATIVE_CMD: usize = 103;
+const KIT_CMD: usize = 104;
+const KIT_EXE: &str = "traypulse-processes-gpui.exe";
 const TURN_OFF_FLAG: &str = "--turn-off-monitor";
 // Puts back any saved power settings and exits: for the uninstaller.
 const RESTORE_FLAG: &str = "--restore-settings";
@@ -1002,10 +1005,39 @@ fn show_menu(hwnd: HWND) {
       TASK_MANAGER_CMD,
       wide("Windows Task Manager").as_ptr(),
     );
+    if let Ok(path) = std::env::current_exe() {
+      if path.with_file_name(KIT_EXE).is_file() {
+        let kit = prefer_kit();
+        for (id, label) in [
+          (NATIVE_CMD, "Processes · Win32"),
+          (KIT_CMD, "Processes · GPUI Kit"),
+        ] {
+          let checked = if kit == (id == KIT_CMD) {
+            MF_CHECKED
+          } else {
+            0
+          };
+          AppendMenuW(menu, MF_STRING | checked, id, wide(label).as_ptr());
+        }
+      }
+    }
     let label = wide("Quit TrayPulse Toolkit");
     AppendMenuW(menu, MF_STRING, QUIT_CMD, label.as_ptr());
     match pick(hwnd, menu) {
       TASK_MANAGER_CMD => open_task_manager(hwnd),
+      id @ (NATIVE_CMD | KIT_CMD) => {
+        let kit = id == KIT_CMD;
+        let setting = u32::from(kit);
+        RegSetKeyValueW(
+          HKEY_CURRENT_USER,
+          wide(SETTINGS_KEY).as_ptr(),
+          wide("ProcessesGPUI").as_ptr(),
+          REG_DWORD,
+          (&raw const setting).cast(),
+          4,
+        );
+        launch_processes(hwnd, kit);
+      }
       QUIT_CMD => {
         DestroyWindow(hwnd);
       }
@@ -1081,24 +1113,52 @@ fn start_process(mut command: Vec<u16>) -> bool {
   }
 }
 
-/// Standalone tray downloads still work without the optional companion.
-fn open_processes(hwnd: HWND) {
+fn prefer_kit() -> bool {
+  let mut setting = 0u32;
   unsafe {
-    let window = FindWindowW(null(), wide("TrayPulse Toolkit — Processes").as_ptr());
-    if !window.is_null() {
-      if IsIconic(window) != 0 {
-        ShowWindow(window, SW_RESTORE);
+    RegGetValueW(
+      HKEY_CURRENT_USER,
+      wide(SETTINGS_KEY).as_ptr(),
+      wide("ProcessesGPUI").as_ptr(),
+      RRF_RT_REG_DWORD,
+      null_mut(),
+      (&raw mut setting).cast(),
+      &mut 4,
+    ) == 0
+      && setting == 1
+  }
+}
+fn open_processes(hwnd: HWND) {
+  launch_processes(hwnd, prefer_kit());
+}
+
+/// Standalone tray downloads still work without either optional companion.
+fn launch_processes(hwnd: HWND, kit: bool) {
+  if let Ok(path) = std::env::current_exe() {
+    for (exe, title) in [
+      (KIT_EXE, "TrayPulse Toolkit — Processes (GPUI Kit)"),
+      ("traypulse-processes.exe", "TrayPulse Toolkit — Processes"),
+    ]
+    .into_iter()
+    .skip(usize::from(!kit))
+    {
+      unsafe {
+        let window = FindWindowW(null(), wide(title).as_ptr());
+        if !window.is_null() {
+          if IsIconic(window) != 0 {
+            ShowWindow(window, SW_RESTORE);
+          }
+          SetForegroundWindow(window);
+          return;
+        }
       }
-      SetForegroundWindow(window);
-      return;
+      let exe = path.with_file_name(exe);
+      if exe.is_file() && start_process(wide(&format!("\"{}\"", exe.display()))) {
+        return;
+      }
     }
   }
-  if !std::env::current_exe().is_ok_and(|path| {
-    let exe = path.with_file_name("traypulse-processes.exe");
-    start_process(wide(&format!("\"{}\"", exe.display())))
-  }) {
-    open_task_manager(hwnd);
-  }
+  open_task_manager(hwnd);
 }
 
 /// Brings an open Task Manager to the front, showing it if it is hidden or

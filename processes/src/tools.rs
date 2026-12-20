@@ -112,7 +112,12 @@ unsafe fn sub(m: HMENU, s: &str) -> HMENU {
   child
 }
 pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
-  let v = &win.view;
+  let id = choose(hwnd, &win.view, kind);
+  if id != 0 {
+    command(hwnd, win, id);
+  }
+}
+unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
   let b = &v.browser;
   let m = CreatePopupMenu();
   if kind == 0 {
@@ -285,9 +290,7 @@ pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
     null(),
   ) as usize;
   DestroyMenu(m);
-  if id != 0 {
-    command(hwnd, win, id);
-  }
+  id
 }
 
 fn quote(s: &str) -> String {
@@ -372,19 +375,41 @@ unsafe fn file(hwnd: HWND, save: bool) -> Option<PathBuf> {
   (ok != 0).then(|| PathBuf::from(string(&buf)))
 }
 
-pub unsafe fn owner(win: &mut Window, key: browser::Key, first: bool) {
-  if first {
-    win.view.browser.marks.clear();
-    win.view.selected = None;
-    SetWindowTextW(win.edit, w!(""));
+pub(super) type Owners = std::sync::Arc<std::sync::Mutex<Option<Vec<browser::Key>>>>;
+impl View {
+  pub fn poll_owners(&mut self) -> bool {
+    let Some(owners) = self.owners.lock().ok().and_then(|mut data| data.take()) else {
+      return false;
+    };
+    self.browser.marks.clear();
+    self.selected = None;
+    for key in owners {
+      if info::open(key, 0).is_none() {
+        continue;
+      }
+      if self.selected.is_none() {
+        jump(self, key);
+      } else if self.sample.rows.iter().any(|p| p.key() == key) {
+        self.browser.marks.insert(key);
+      }
+    }
+    true
   }
-  if info::open(key, 0).is_none() {
-    return;
+  pub fn popup(&mut self, kind: usize, visible: usize) -> usize {
+    unsafe {
+      let hwnd = GetActiveWindow();
+      let id = choose(hwnd, self, kind);
+      if id != 0 {
+        let paint = draw::Painter::new(GetDpiForWindow(hwnd).max(96) as i32);
+        apply(hwnd, self, id, visible, &paint);
+      }
+      id
+    }
   }
-  if win.view.selected.is_none() {
-    jump(&mut win.view, key);
-  } else if win.view.sample.rows.iter().any(|p| p.key() == key) {
-    win.view.browser.marks.insert(key);
+  pub fn pick_window(&mut self) {
+    unsafe {
+      pick_target(self);
+    }
   }
 }
 fn jump(v: &mut View, key: browser::Key) {
@@ -406,7 +431,35 @@ fn jump(v: &mut View, key: browser::Key) {
 }
 
 pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
-  let v = &mut win.view;
+  let visible = win.layout.widths.iter().filter(|&&w| w > 0).count();
+  apply(hwnd, &mut win.view, id, visible, &win.paint);
+  match id {
+    12 if win.view.browser.paused => {
+      let _ = win.request.try_send(Request::Pause);
+    }
+    18 => {
+      win.tick();
+      return;
+    }
+    23 => {
+      SetTimer(hwnd, 2, 3000, None);
+    }
+    25 | 27 if win.view.query.is_empty() => {
+      SetWindowTextW(win.edit, w!(""));
+    }
+    35 => {
+      SetWindowTextW(win.edit, w!("columns: "));
+      focus_search(win.edit);
+      SendMessageW(win.edit, EM_SETSEL, 9, 9);
+    }
+    70..=73 => {
+      SetTimer(hwnd, 1, PACE[win.view.browser.interval], None);
+    }
+    _ => {}
+  }
+  win.resize(hwnd);
+}
+unsafe fn apply(hwnd: HWND, v: &mut View, id: usize, visible: usize, paint: &draw::Painter) {
   let b = &mut v.browser;
   match id {
     1..=4 => {
@@ -415,12 +468,7 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     }
     10 => b.hide_system = !b.hide_system,
     11 => b.only_focus = !b.only_focus,
-    12 => {
-      b.paused = !b.paused;
-      if b.paused {
-        let _ = win.request.try_send(Request::Pause);
-      }
-    }
+    12 => b.paused = !b.paused,
     13 => b.freeze(&v.sample),
     14 => {
       b.marks = b.filtered.iter().map(|&i| v.sample.rows[i].key()).collect();
@@ -457,10 +505,7 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
       b.focus.clear();
       b.only_focus = false;
     }
-    18 => {
-      win.tick();
-      return;
-    }
+    18 => return,
     19 => {
       if let Some(key) = v.selected {
         if let Some(p) = v.sample.rows.iter().find(|p| p.key() == key) {
@@ -481,7 +526,7 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     }
     22 => {
       if let Some(path) = file(hwnd, false) {
-        locks(hwnd, path);
+        locks(hwnd, v.owners.clone(), path);
       }
     }
     36 => {
@@ -497,16 +542,16 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
       let item = SHBrowseForFolderW(&browse);
       if !item.is_null() {
         if SHGetPathFromIDListW(item, buf.as_mut_ptr()) != 0 {
-          locks(hwnd, PathBuf::from(string(&buf)));
+          locks(hwnd, v.owners.clone(), PathBuf::from(string(&buf)));
         }
         CoTaskMemFree(item.cast());
       }
     }
     37 => {
       for col in b.fields().collect::<Vec<_>>() {
-        let mut width = win.paint.measure(LABELS[col]) + 36;
+        let mut width = paint.measure(LABELS[col]) + 36;
         for &i in &b.filtered {
-          width = width.max(win.paint.measure(&v.sample.rows[i].field(col)) + 22);
+          width = width.max(paint.measure(&v.sample.rows[i].field(col)) + 22);
           if width >= 520 {
             break;
           }
@@ -525,13 +570,14 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
         );
       }
     }
-    23 => {
-      SetTimer(hwnd, 2, 3000, None);
-    }
+    23 => return,
     24 => {
       if let Some(p) = v.selection() {
         if !p.image.is_empty() {
-          let _ = Command::new("explorer.exe")
+          let Some(root) = std::env::var_os("SystemRoot") else {
+            return;
+          };
+          let _ = Command::new(PathBuf::from(root).join("explorer.exe"))
             .arg(format!("/select,{}", p.image))
             .spawn();
         }
@@ -546,7 +592,6 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
           .find(|a| a.pid == p.parent && a.started <= p.started)
         {
           let key = parent.key();
-          SetWindowTextW(win.edit, w!(""));
           jump(v, key);
         }
       }
@@ -558,7 +603,6 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     }
     27 => {
       if let Some(key) = v.selected {
-        SetWindowTextW(win.edit, w!(""));
         v.query.clear();
         b.hide_system = false;
         b.only_focus = false;
@@ -599,16 +643,11 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     }
     31 => b.offset = b.offset.saturating_sub(1),
     32 => {
-      if b.offset + win.layout.widths.iter().filter(|&&w| w > 0).count() < b.fields().count() {
+      if b.offset + visible < b.fields().count() {
         b.offset += 1;
       }
     }
-    35 => {
-      SetWindowTextW(win.edit, w!("columns: "));
-      focus_search(win.edit);
-      SendMessageW(win.edit, EM_SETSEL, 9, 9);
-      return;
-    }
+    35 => v.query = "columns: ".into(),
     34 => b.widths.clear(),
     33 => {
       b.columns.clear();
@@ -637,7 +676,6 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     }
     70..=73 => {
       b.interval = id - 70;
-      SetTimer(hwnd, 1, PACE[b.interval], None);
     }
     100..=279 => {
       let col = id % 100;
@@ -688,18 +726,24 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
     alert(hwnd, "Could not save preferences.");
   }
   v.rebuild();
-  win.resize(hwnd);
 }
 pub const PACE: [u32; 4] = [1000, 2000, 5000, 500];
 pub unsafe fn pick(win: &mut Window) {
+  if pick_target(&mut win.view) {
+    SetWindowTextW(win.edit, w!(""));
+  }
+}
+unsafe fn pick_target(v: &mut View) -> bool {
   let mut pt = zeroed();
   GetCursorPos(&mut pt);
   let mut pid = 0;
   GetWindowThreadProcessId(WindowFromPoint(pt), &mut pid);
-  if let Some(p) = win.view.sample.rows.iter().find(|p| p.pid == pid) {
+  if let Some(p) = v.sample.rows.iter().find(|p| p.pid == pid) {
     let key = p.key();
-    SetWindowTextW(win.edit, w!(""));
-    jump(&mut win.view, key);
+    jump(v, key);
+    true
+  } else {
+    false
   }
 }
 
@@ -1074,16 +1118,16 @@ unsafe fn inspection(key: browser::Key, path: &str) -> String {
   }
 }
 
-pub unsafe fn drop_files(hwnd: HWND, wp: usize) {
+pub unsafe fn drop_files(hwnd: HWND, wp: usize, v: &View) {
   let drop = wp as HDROP;
   let mut buf = [0u16; 32768];
   if DragQueryFileW(drop, 0, buf.as_mut_ptr(), 32768) > 0 {
-    locks(hwnd, PathBuf::from(string(&buf)));
+    locks(hwnd, v.owners.clone(), PathBuf::from(string(&buf)));
   }
   DragFinish(drop);
 }
 
-fn locks(hwnd: HWND, path: PathBuf) {
+fn locks(hwnd: HWND, results: Owners, path: PathBuf) {
   let parent = hwnd as usize;
   std::thread::spawn(move || unsafe {
     loop {
@@ -1180,14 +1224,10 @@ fn locks(hwnd: HWND, path: PathBuf) {
           MB_YESNOCANCEL,
         ) {
           IDYES => {
-            for (i, (pid, time)) in owners.iter().enumerate() {
-              PostMessageW(
-                parent as HWND,
-                OWNER + u32::from(i != 0),
-                *pid as usize,
-                *time as isize,
-              );
+            if let Ok(mut result) = results.lock() {
+              *result = Some(owners);
             }
+            PostMessageW(parent as HWND, OWNER, 0, 0);
             break;
           }
           IDNO => continue,

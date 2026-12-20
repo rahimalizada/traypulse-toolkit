@@ -80,9 +80,11 @@ impl Trace {
   pub fn start() -> Result<Self, u32> {
     unsafe {
       let mut p: Properties = zeroed();
-      let name = w!("TrayPulse.Processes.Activity");
+      // Simultaneous Win32 and GPUI windows must not control each other's sessions.
+      let pid = std::process::id();
+      let mut name = info::wide(&format!("TrayPulse.Processes.Activity.{pid}"));
       p.raw.Wnode.BufferSize = size_of::<Properties>() as u32;
-      p.raw.Wnode.Guid = GUID::from_u128(0x64bc5082_32d8_4c6e_973c_260e9f5042e8);
+      p.raw.Wnode.Guid = GUID::from_u128(0x64bc5082_32d8_4c6e_973c_260e00000000 | u128::from(pid));
       p.raw.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
       p.raw.Wnode.ClientContext = 1;
       p.raw.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
@@ -95,7 +97,7 @@ impl Trace {
       p.raw.MaximumBuffers = 16;
       p.raw.FlushTimer = 1;
       let mut controller = zeroed();
-      let status = StartTraceW(&mut controller, name, &mut p.raw);
+      let status = StartTraceW(&mut controller, name.as_ptr(), &mut p.raw);
       if status != 0 {
         return Err(status);
       }
@@ -108,7 +110,7 @@ impl Trace {
         lost: 0,
       };
       let mut log: EVENT_TRACE_LOGFILEW = zeroed();
-      log.LoggerName = name.cast_mut();
+      log.LoggerName = name.as_mut_ptr();
       log.Anonymous1.ProcessTraceMode =
         PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
       log.Anonymous2.EventRecordCallback = Some(event);
