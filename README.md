@@ -41,7 +41,7 @@ Left-click remembers that choice and falls back to Win32 if GPUI is absent.
 Both windows share saved columns, focus lists, process data and actions.
 The default build, installers and Store package remain Win32-only.
 
-Both windows open on **Processes**. Win32 also has **Performance** and **Services** tabs.
+Both windows open on **Processes**. Win32 also has **Performance**, **Services** and **Startup** tabs.
 The other tabs are disabled. Click **Processes** to choose Apps, Tree, List or Users.
 The first three toolbar buttons switch directly between Apps, Tree and
 List. The fourth opens Columns. The three-dot button opens Tools.
@@ -132,6 +132,27 @@ Windows controls access. TrayPulse does not stop dependent services or
 override launch protection. Deletion removes the service registration
 and configuration, leaving the executable in place. Windows can defer
 removal until the service stops and open handles close.
+
+## Startup (Win32)
+
+Startup checks the current user's and all users' Run values and Startup
+folders, including 32-bit machine Run values, current-user app packages
+and scheduled tasks triggered at logon or boot outside the Windows task
+folder. It refreshes while visible every 10 seconds. Space pauses updates
+and F5 refreshes immediately.
+
+Search for an item, publisher, command or original registration name.
+Click a header to sort or use the Location arrow to filter by source.
+Drag a column divider to resize it or double-click to reset it.
+Select an item and press Enter to locate its file or Ctrl+C to copy its
+command. File missing means Windows reported the target was absent.
+
+Click the switch to enable or disable an item. The context menu also
+offers removal (Delete). Confirm the exact source before continuing.
+Removal deletes the Run value, the file or shortcut in the Startup folder,
+or the entire scheduled task including its other triggers. Packaged apps
+can only be toggled. Unknown and policy-managed states are read-only.
+Windows may require administrator rights for changes affecting other users.
 
 ## Keep monitor on
 

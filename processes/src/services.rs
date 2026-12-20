@@ -245,7 +245,7 @@ pub struct ResultSet {
   pub outcome: Option<String>,
   status: String,
 }
-fn system_status() -> String {
+pub(super) fn system_status() -> String {
   use windows_sys::Win32::System::{ProcessStatus::*, SystemInformation::GetTickCount64};
   unsafe {
     let mut p: PERFORMANCE_INFORMATION = zeroed();

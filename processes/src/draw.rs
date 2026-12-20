@@ -2,6 +2,7 @@
 use super::*;
 mod charts;
 mod service_table;
+mod startup_table;
 
 const METRICS: [(&str, u32); 5] = [
   ("CPU", 0x009de5),
@@ -93,7 +94,7 @@ pub struct Painter {
   bitmap: HBITMAP,
   width: i32,
   dpi: i32,
-  fonts: [HFONT; 6],
+  fonts: [HFONT; 7],
   colors: Colors,
   pub detail_height: i32,
 }
@@ -125,14 +126,15 @@ impl Painter {
     SetBkMode(dc, TRANSPARENT as i32);
     SelectObject(dc, GetStockObject(DC_PEN));
     let fonts = [
-      (12, 400),
-      (11, 400),
-      (13, 500),
-      (28, 300),
-      (16, 500),
-      (14, 400),
+      (12, 400, w!("Segoe UI")),
+      (11, 400, w!("Segoe UI")),
+      (13, 500, w!("Segoe UI")),
+      (28, 300, w!("Segoe UI Light")),
+      (16, 500, w!("Segoe UI")),
+      (14, 400, w!("Segoe MDL2 Assets")),
+      (12, 400, w!("Consolas")),
     ]
-    .map(|(size, weight)| {
+    .map(|(size, weight, face)| {
       CreateFontW(
         -scale(size, dpi),
         0,
@@ -147,13 +149,7 @@ impl Painter {
         0,
         CLEARTYPE_QUALITY as u32,
         0,
-        if size == 14 {
-          w!("Segoe MDL2 Assets")
-        } else if size == 28 {
-          w!("Segoe UI Light")
-        } else {
-          w!("Segoe UI")
-        },
+        face,
       )
     });
     Self {
@@ -245,7 +241,8 @@ impl Painter {
     // Numeric cells are single-line and right-aligned. Skip paragraph layout.
     if align == DT_RIGHT {
       let previous = SetTextAlign(self.dc, TA_RIGHT);
-      let top = rect.top + (rect.bottom - rect.top - self.px([16, 15, 17, 37, 21, 16][font])) / 2;
+      let top =
+        rect.top + (rect.bottom - rect.top - self.px([16, 15, 17, 37, 21, 16, 16][font])) / 2;
       ExtTextOutW(
         self.dc,
         rect.right,
@@ -872,11 +869,16 @@ impl Painter {
     v: &View,
     page: Option<&performance::Page>,
     services: Option<&services::Page>,
+    startup: Option<&startup::Page>,
   ) {
-    let empty = services.map_or_else(
-      || page.map_or_else(|| v.query.is_empty(), |p| p.search.is_empty()),
-      |p| p.query.is_empty(),
-    );
+    let empty = if let Some(p) = startup {
+      p.query.is_empty()
+    } else {
+      services.map_or_else(
+        || page.map_or_else(|| v.query.is_empty(), |p| p.search.is_empty()),
+        |p| p.query.is_empty(),
+      )
+    };
     let c = self.colors;
     let bottom = l.height - FOOT;
     SetDCBrushColor(out, rgb(c.base));
@@ -916,7 +918,9 @@ impl Painter {
     self.text("\u{E721}", [center - 152, 6, 24, 26], 5, c.muted, DT_CENTER);
     if empty {
       self.text(
-        if let Some(s) = services {
+        if startup.is_some() {
+          "Search name, publisher or command"
+        } else if let Some(s) = services {
           s.column
             .map_or("Search name, description or PID", |i| services::COLUMNS[i])
         } else if page.is_some() {
@@ -953,7 +957,9 @@ impl Painter {
     let mut left = MARGIN;
     for (name, width) in tabs(l.width) {
       let selected = name
-        == if services.is_some() {
+        == if startup.is_some() {
+          "Startup"
+        } else if services.is_some() {
           "Services"
         } else if page.is_some() {
           "Performance"
@@ -971,6 +977,10 @@ impl Painter {
         self.tile([left + width / 2 - 7, 60, 14, 3], 3, 0x1584ee, 0x1584ee);
       }
       left += width;
+    }
+    if let Some(p) = startup {
+      self.startup_table(out, l, v, p);
+      return;
     }
     if let Some(s) = services {
       self.service_table(out, l, v, s);

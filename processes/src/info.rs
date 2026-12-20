@@ -334,7 +334,7 @@ pub fn identity(h: HANDLE) -> (String, String) {
   (owner, integrity)
 }
 
-fn version(path: &str) -> [String; 3] {
+pub(super) fn version(path: &str) -> [String; 3] {
   let path = wide(path);
   unsafe {
     let size = GetFileVersionInfoSizeW(path.as_ptr(), null_mut());

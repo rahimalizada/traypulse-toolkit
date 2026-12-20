@@ -191,6 +191,17 @@ impl Painter {
       DT_RIGHT,
     );
     self.copy(out, MARGIN, end, width, SUMMARY);
+    self.list_footer(out, l, v, &p.status, v.cadence());
+  }
+  pub(super) unsafe fn list_footer(
+    &self,
+    out: HDC,
+    l: Layout,
+    v: &View,
+    status: &str,
+    cadence: &str,
+  ) {
+    let c = self.colors;
     self.fill(0, 0, l.width + 1, FOOT + 1, c.base);
     self.tile([MARGIN, 4, 52, 16], 14, c.base, c.line);
     self.text(
@@ -200,12 +211,12 @@ impl Painter {
       c.muted,
       DT_CENTER,
     );
-    self.text(&p.status, [77, 0, l.width - 380, FOOT], 1, c.muted, DT_LEFT);
+    self.text(status, [77, 0, l.width - 380, FOOT], 1, c.muted, DT_LEFT);
     self.text(
       if v.browser.paused {
         "Paused · Space to resume"
       } else {
-        v.cadence()
+        cadence
       },
       [l.width - 290, 0, 162, FOOT],
       1,
