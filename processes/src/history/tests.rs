@@ -277,6 +277,42 @@ fn gap_clock_jump_and_bounded_buffers() {
   assert_ne!(s.recent[0].flags & CLOCK, 0)
 }
 #[test]
+fn gaps_say_why() {
+  let (_dir, mut a) = archive();
+  let why = |last| reason(cause(last, 100, 200)).unwrap();
+  assert_eq!(
+    [50, 150, 250].map(why),
+    ["PC was off", "TrayPulse was closed", "Recording was off"]
+  );
+  assert_eq!(a.latest(false), None);
+  let mut s = Stream::default();
+  let mut add = |s: &mut Stream, at| {
+    let mut f = sample(at, 1.);
+    s.explain(&mut f, &a, false);
+    s.push(f, &mut a, false).unwrap();
+  };
+  let t = now() - MINUTE;
+  add(&mut s, t);
+  add(&mut s, t + 1);
+  s.slept -= 60 * TICK;
+  add(&mut s, t + 20);
+  s.off = true;
+  add(&mut s, t + 40);
+  add(&mut s, t + 60);
+  let flags: Vec<_> = s.recent.iter().map(|f| reason(f.flags)).collect();
+  let (off, asleep) = (Some("Recording was off"), Some("PC was asleep"));
+  assert_eq!(flags, [None, None, asleep, off, None]);
+  s.flush(&mut a, false).unwrap();
+  assert!(a.latest(false).is_some_and(|at| at >= t && at <= t + 60));
+  let q = Query {
+    span: 300,
+    ..Default::default()
+  };
+  let d = explore(&a, &Stream::default(), &q, t + 61);
+  let texts: Vec<_> = d.events.iter().map(|e| e.1.as_str()).collect();
+  assert!(texts.contains(&"Gap · PC was asleep") && texts.contains(&"Recording gap"));
+}
+#[test]
 fn watch_uses_path_and_falls_back_to_exact_instance() {
   let mut w = Watch {
     path: r"C:\A\app.exe".into(),

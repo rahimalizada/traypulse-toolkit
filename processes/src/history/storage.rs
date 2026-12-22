@@ -501,6 +501,15 @@ impl Archive {
     self.size += n;
     Ok(())
   }
+  /// When the last saved reading was taken.
+  pub fn latest(&self, watch: bool) -> Option<i64> {
+    let hour = self.files.iter().rfind(|f| f.watch == watch)?.hour;
+    let mut last = None;
+    self.read(hour, hour + HOUR - 1, watch, true, |f| {
+      last = last.max(Some(f.at))
+    });
+    last
+  }
   pub fn read(
     &self,
     start: i64,

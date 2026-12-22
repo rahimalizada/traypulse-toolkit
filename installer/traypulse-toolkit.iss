@@ -101,9 +101,18 @@ end;
 
 function InitializeUninstall(): Boolean;
 var
+  Wnd: HWND;
   ResultCode: Integer;
 begin
   StopTrayPulse;
+  { An open TrayPulse window would keep its files in use. 1 closes it even when it is set
+    to hide. }
+  Wnd := FindWindowByClassName('TrayPulseProcesses');
+  if Wnd <> 0 then
+  begin
+    PostMessage(Wnd, WM_CLOSE, 1, 0);
+    Sleep(1000);
+  end;
   { After a crash the user's power settings are still saved in the key the uninstaller
     deletes: put them back first. }
   if Exec(ExpandConstant('{app}\traypulse-toolkit.exe'), '--restore-settings', '', SW_HIDE,
@@ -111,4 +120,17 @@ begin
     MsgBox('TrayPulse Toolkit could not put your screen and sleep times back. ' +
       'Check them in Windows Settings, under Power.', mbInformation, MB_OK);
   Result := True;
+end;
+
+{ Files are kept unless the user says otherwise; a silent uninstall never asks. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Data: String;
+begin
+  Data := ExpandConstant('{localappdata}\TrayPulse Toolkit');
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent and DirExists(Data) and
+    (MsgBox('Also delete your History recordings, column layouts and lists?' + #13#10#13#10 +
+    Data + #13#10#13#10 + 'A History folder you picked elsewhere is kept.',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+    DelTree(Data, True, True, True);
 end;

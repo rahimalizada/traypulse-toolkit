@@ -75,8 +75,59 @@ struct Stream {
   recent: VecDeque<Frame>,
   batch: Vec<Frame>,
   bytes: usize,
+  /// How long the PC had slept in total at the last reading.
+  slept: i64,
+  /// Turned off since the last reading.
+  off: bool,
+}
+/// Since Windows started: how long ago that was, and how much of it the PC slept.
+fn uptime() -> (i64, i64) {
+  use windows_sys::Win32::System::{
+    SystemInformation::GetTickCount64, WindowsProgramming::QueryUnbiasedInterruptTime,
+  };
+  let mut awake = 0;
+  let total = unsafe {
+    QueryUnbiasedInterruptTime(&mut awake);
+    GetTickCount64() as i64
+  };
+  let tick = 1000 / TICK;
+  (total / tick, (total - awake as i64 / 10_000) / tick)
+}
+fn started() -> i64 {
+  let mut t: [FILETIME; 4] = unsafe { zeroed() };
+  let [born, exit, kernel, user] = &mut t;
+  unsafe {
+    let me = windows_sys::Win32::System::Threading::GetCurrentProcess();
+    windows_sys::Win32::System::Threading::GetProcessTimes(me, born, exit, kernel, user);
+  }
+  info::ticks(t[0]) / (10_000_000 / TICK) - EPOCH * TICK
+}
+/// Which event since the `last` saved reading explains why recording starts anew.
+fn cause(last: i64, boot: i64, start: i64) -> u8 {
+  if last < boot {
+    SHUT
+  } else if last < start {
+    CLOSED
+  } else {
+    OFF
+  }
 }
 impl Stream {
+  /// Notes on a frame that follows a gap why there was one.
+  fn explain(&mut self, f: &mut Frame, a: &Archive, watch: bool) {
+    let (up, slept) = uptime();
+    f.flags |= match self.recent.back() {
+      Some(last) if f.at - last.at <= 2 * TICK => 0,
+      Some(_) if self.off => OFF,
+      Some(_) if slept - self.slept >= TICK => ASLEEP,
+      Some(_) => 0,
+      None => a
+        .latest(watch)
+        .map_or(0, |last| cause(last, f.at - up, started())),
+    };
+    self.slept = slept;
+    self.off = false;
+  }
   fn flush(&mut self, a: &mut Archive, watch: bool) -> io::Result<()> {
     if self.batch.is_empty() {
       return Ok(());
@@ -283,7 +334,8 @@ impl Engine {
           .read();
         Some(&own_perf)
       };
-      let f = system(at, sample, perf, self.archive.config.limit);
+      let mut f = system(at, sample, perf, self.archive.config.limit);
+      self.streams[0].explain(&mut f, &self.archive, false);
       if let Err(e) = self.streams[0].push(f, &mut self.archive, false) {
         self.fail(e);
         return;
@@ -301,6 +353,7 @@ impl Engine {
         }
       }
       f.rows.sort_by_key(|p| std::cmp::Reverse(p.key.1));
+      self.streams[1].explain(&mut f, &self.archive, true);
       if let Err(e) = self.streams[1].push(f, &mut self.archive, true) {
         self.fail(e);
         return;
@@ -320,6 +373,7 @@ impl Engine {
       Action::Record => {
         self.flush()?;
         self.recording = !self.recording;
+        self.streams[0].off = true;
         if !self.recording {
           self.perf = None
         }
@@ -336,6 +390,7 @@ impl Engine {
         self.flush()?;
         if !self.watch.name.is_empty() {
           self.watch.on = !self.watch.on;
+          self.streams[1].off = true;
           self.save_watch()?
         }
       }
@@ -488,11 +543,12 @@ fn explore(archive: &Archive, stream: &Stream, q: &Query, end: i64) -> ChartData
         d.events.push((
           f.at,
           if f.at <= prev || f.flags & CLOCK != 0 {
-            "Clock changed"
+            "Clock changed".into()
+          } else if let Some(why) = reason(f.flags) {
+            format!("Gap · {why}")
           } else {
-            "Recording gap"
-          }
-          .into(),
+            "Recording gap".into()
+          },
         ))
       }
       f.flags |= GAP
@@ -586,8 +642,10 @@ fn explore(archive: &Archive, stream: &Stream, q: &Query, end: i64) -> ChartData
   d.metrics.sort();
   for (i, (at, v)) in peaks.into_iter().enumerate() {
     if at != 0 {
-      d.events
-        .push((at, format!("{} peak · {}", NAMES[i], value(v, UNITS[i]))))
+      d.events.push((
+        at,
+        format!("{} peak · {}", NAMES[i], value(v, unit(NAMES[i]))),
+      ))
     }
   }
   d.events.sort_by_key(|p| p.0);

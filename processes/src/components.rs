@@ -20,9 +20,10 @@ pub const NAMES: [&str; METRICS] = [
   "Upload",
   "GPU memory",
   "Battery power",
+  "Drive temperature",
 ];
 pub const UNITS: [&str; METRICS] = [
-  "%", "%", "%", "%", "%", "GHz", "MB/s", "MB/s", "MB/s", "MB/s", "GB", "W",
+  "%", "%", "%", "%", "%", "GHz", "MB/s", "MB/s", "MB/s", "MB/s", "GB", "W", "°C",
 ];
 pub const TINT: [u32; 5] = [0x1184df, 0x13886c, 0x9960dc, 0xc96b11, 0x505868];
 
@@ -44,6 +45,7 @@ pub fn readings(f: &performance::Frame) -> [Option<f64>; METRICS] {
         (_, "Send") => 9,
         (_, "Dedicated") if d.name.starts_with("GPU") => 10,
         ("battery", "Power") => 11,
+        (s, "Temperature") if s.starts_with("Disk ") => 12,
         _ => continue,
       };
       let v = v.abs()
@@ -64,11 +66,16 @@ pub fn readings(f: &performance::Frame) -> [Option<f64>; METRICS] {
   r
 }
 pub fn value(i: usize, v: Option<f64>, unit: bool) -> String {
-  let suffix = if unit { UNITS[i] } else { "" };
-  v.map_or_else(
+  let bits = matches!(i, 8 | 9) && draw::in_bits();
+  let suffix = match (unit, bits) {
+    (false, _) => "",
+    (_, true) => "Mbps",
+    _ => UNITS[i],
+  };
+  v.map(|n| if bits { n * 8.388608 } else { n }).map_or_else(
     || "—".into(),
     |n| {
-      if i <= 4 {
+      if i <= 4 || i == 12 {
         format!("{n:.0}{suffix}")
       } else {
         format!("{n:.1}{suffix}")

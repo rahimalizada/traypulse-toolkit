@@ -33,7 +33,9 @@ pub fn load() -> Browser {
         new_layout = true;
         continue;
       }
-      if let Some(value) = s.strip_prefix("width:") {
+      if let Some(name) = s.strip_prefix("hide:") {
+        b.hidden.insert(name.to_owned());
+      } else if let Some(value) = s.strip_prefix("width:") {
         if let Some((col, width)) = value.split_once(',') {
           if let (Ok(col), Ok(width)) = (col.parse::<usize>(), width.parse::<i32>()) {
             if col == 0 {
@@ -66,6 +68,9 @@ fn save(b: &Browser) -> std::io::Result<()> {
   text += &format!("\nlayout:2\nwidth:0,{}", b.panel);
   for (id, width) in &b.widths {
     text += &format!("\nwidth:{id},{width}");
+  }
+  for name in &b.hidden {
+    text += &format!("\nhide:{name}");
   }
   for s in &b.focus {
     text.push('\n');
@@ -117,6 +122,8 @@ pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
     command(hwnd, win, id);
   }
 }
+/// Menu commands that show one hidden program again.
+const HIDDEN: std::ops::Range<usize> = 600..700;
 const PACES: [&str; 4] = ["1 second", "2 seconds", "5 seconds", "500 ms"];
 /// Returns 0, or 70 plus the chosen position in `PACE`.
 pub(super) unsafe fn interval(hwnd: HWND, current: usize) -> usize {
@@ -267,6 +274,14 @@ unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
     add(m, 15, "Expand all", false);
     add(m, 16, "Collapse all", false);
     add(m, 17, "Clear focus list", false);
+    if !b.hidden.is_empty() {
+      let list = sub(m, "Hidden programs · choose to show");
+      for (i, name) in b.hidden.iter().take(HIDDEN.len()).enumerate() {
+        add(list, HIDDEN.start + i, name, false);
+      }
+      AppendMenuW(list, MF_SEPARATOR, 0, null());
+      add(list, 58, "Show all", false);
+    }
     add(m, 29, "Restore all growth alerts", false);
     add(m, 52, "Reset growth history", false);
   } else if kind == 2 {
@@ -311,7 +326,7 @@ unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
     add(m, 33, "Reset columns", false);
   } else {
     if kind != 1 {
-      add(m, 54, "Run new task…", false);
+      add(m, 54, "Run new task…\tCtrl+N", false);
       add(m, 55, "Restart Explorer…", false);
       if launch::elevated() == Some(false) {
         add(m, 56, "Restart as administrator · stops recording…", false);
@@ -342,6 +357,7 @@ unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
         "Focus this executable",
         b.focus.contains(&p.name.to_ascii_lowercase()),
       );
+      add(m, 57, "Hide this program", false);
       add(m, 20, "Copy selected rows\tCtrl+C", false);
       add(m, 950, "Watch process…", false);
       let copy = sub(m, "Copy field");
@@ -409,7 +425,7 @@ unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
       rule_items(sub(m, "Rule for this program"), &saved_rule(&p.name));
       add(m, 45, "Enable power throttling…", false);
       add(m, 46, "Disable power throttling…", false);
-      add(m, 47, "End selected processes…", false);
+      add(m, 47, "End selected processes…\tDelete", false);
     }
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     add(
@@ -559,6 +575,7 @@ pub(super) fn jump(v: &mut View, key: browser::Key) {
   v.browser.mode = 2;
   v.browser.hide_system = false;
   v.browser.only_focus = false;
+  v.browser.reveal = Some(key);
   v.query.clear();
   v.rebuild();
   if let Some(n) = v
@@ -715,6 +732,17 @@ unsafe fn apply(hwnd: HWND, v: &mut View, id: usize, visible: usize, paint: &dra
             b.focus.insert(n);
           }
         }
+      }
+    }
+    57 => {
+      let marked = v.sample.rows.iter().filter(|p| b.marks.contains(&p.key()));
+      b.hidden.extend(marked.map(|p| p.name.to_ascii_lowercase()));
+      b.reveal = None;
+    }
+    58 => b.hidden.clear(),
+    id if HIDDEN.contains(&id) => {
+      if let Some(name) = b.hidden.iter().nth(id - HIDDEN.start).cloned() {
+        b.hidden.remove(&name);
       }
     }
     20 => clipboard(hwnd, &export(v, true)),
@@ -923,7 +951,9 @@ unsafe fn apply(hwnd: HWND, v: &mut View, id: usize, visible: usize, paint: &dra
     }
     _ => {}
   }
-  if matches!(id, 17 | 19 | 33 | 34 | 37 | 100..=279) && save(&v.browser).is_err() {
+  if (matches!(id, 17 | 19 | 33 | 34 | 37 | 57 | 58 | 100..=279) || HIDDEN.contains(&id))
+    && save(&v.browser).is_err()
+  {
     alert(hwnd, "Could not save preferences.");
   }
   v.rebuild();

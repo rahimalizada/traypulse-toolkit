@@ -23,6 +23,20 @@ const FIELDS: usize = 16;
 pub const GAP: u8 = 1;
 const PARTIAL: u8 = 2;
 const CLOCK: u8 = 4;
+/// Why the readings before a frame are missing.
+const REASONS: [(u8, &str); 4] = [
+  (OFF, "Recording was off"),
+  (CLOSED, "TrayPulse was closed"),
+  (ASLEEP, "PC was asleep"),
+  (SHUT, "PC was off"),
+];
+const OFF: u8 = 8;
+const CLOSED: u8 = 16;
+const ASLEEP: u8 = 32;
+const SHUT: u8 = 64;
+pub fn reason(flags: u8) -> Option<&'static str> {
+  REASONS.iter().find(|r| flags & r.0 != 0).map(|r| r.1)
+}
 pub const NAMES: [&str; CORE] = [
   "CPU utilization",
   "Memory",
@@ -35,6 +49,8 @@ pub const NAMES: [&str; CORE] = [
   "Handles",
 ];
 pub const UNITS: [&str; CORE] = ["%", "bytes", "B/s", "B/s", "%", "%", "", "", ""];
+/// Shown for network speeds in bits. Recordings always hold bytes.
+const NET: &str = "net";
 pub const COLUMNS: [&str; FIELDS] = [
   "CPU",
   "Memory",
@@ -99,6 +115,7 @@ pub fn value(v: f32, unit: &str) -> String {
   match unit {
     "bytes" => bytes(v as f64),
     "B/s" => metric(2, Some(v as f64)),
+    NET => metric(3, Some(v as f64)),
     "%" => format!("{v:.1}%"),
     "" => format!("{v:.0}"),
     _ => format!("{v:.1} {unit}"),
@@ -524,11 +541,21 @@ impl Page {
       + ((at - d.start) * (l.width - 2 * LEFT) as i64 / (d.end - d.start).max(1))
         .clamp(0, l.width as i64) as i32
   }
+  /// The time under the pointer, else the selected or latest one.
+  fn moment(&self) -> i64 {
+    let to = self.q.to;
+    let end = self.result.data.end;
+    self.hover.unwrap_or(if to > 0 { to } else { end })
+  }
+  /// Why there is no reading at the current time.
+  pub fn missing(&self) -> Option<&'static str> {
+    let t = self.moment();
+    let after = self.result.data.points.iter().find(|p| p.at > t)?;
+    reason(after.flags)
+  }
   pub fn current(&self) -> Option<&Frame> {
     let d = &self.result.data;
-    let t = self
-      .hover
-      .unwrap_or(if self.q.to > 0 { self.q.to } else { d.end });
+    let t = self.moment();
     let i = d.points.partition_point(|p| p.at <= t);
     d.points
       .get(i.checked_sub(1)?)
@@ -561,6 +588,8 @@ impl Page {
         r.number(i),
         if self.q.range && matches!(i, 2 | 3 | 8..=10 | 14 | 15) {
           "bytes"
+        } else if matches!(i, 3 | 14 | 15) {
+          NET
         } else {
           task_unit(i)
         },
@@ -711,7 +740,21 @@ impl Summary {
     }
   }
 }
+/// Whether a metric is a network speed: the total, a process or an adapter.
+fn network(name: &str) -> bool {
+  let Some((label, "B/s]")) = name.rsplit_once(" [") else {
+    return name == NAMES[3];
+  };
+  match label.rsplit_once(" · ") {
+    Some((_, "Network" | "Received" | "Sent" | "Receive" | "Send")) => true,
+    Some((device, "Throughput")) => !device.starts_with("Disk ") && !device.starts_with("Volume "),
+    _ => false,
+  }
+}
 pub fn unit(name: &str) -> &str {
+  if super::draw::in_bits() && network(name) {
+    return NET;
+  }
   NAMES
     .iter()
     .position(|k| *k == name)

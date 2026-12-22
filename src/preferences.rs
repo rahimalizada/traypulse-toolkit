@@ -16,6 +16,7 @@ pub const OVERVIEW: usize = 7;
 pub const SYSTEM: usize = 8;
 pub const ACCENT: usize = 9;
 pub const REGION: usize = 10;
+/// Three kinds of byte units, then the same three with network speed in bits.
 pub const UNITS: usize = 11;
 pub const BACKDROP: usize = 12;
 pub const START: usize = 13;
@@ -38,7 +39,7 @@ pub const SORT: usize = 28;
 pub const FACES: usize = SORT + 8;
 pub const COUNT: usize = FACES + 128;
 const LIMIT: [u8; FACES] = [
-  14, 2, 1, 7, 9, 5, 3, 2, 1, 5, 4, 2, 2, 7, 1, 2, 2, 3, 3, 1, 2, 2, 1, 3, 1, 1, 15, 255, 99, 1,
+  14, 2, 1, 7, 9, 5, 3, 2, 1, 5, 4, 5, 2, 7, 1, 2, 2, 3, 3, 1, 2, 2, 1, 3, 1, 1, 15, 255, 99, 1,
   20, 1, 20, 1, 20, 1,
 ];
 pub const PATH: *const u16 = w!("Software\\TrayPulse Toolkit");

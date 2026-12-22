@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 pub const DEFAULT_COLUMNS: &[usize] = &[1, 2, 3, 66, 67, 74, 6];
 pub const LABELS: [&str; 80] = [
   "Name",
@@ -147,7 +147,8 @@ impl Process {
     let n = self.number(col);
     match col {
       66..=78 if n < 0. => "—".into(),
-      66 | 67 | 74..=76 => draw::metric(2, Some(n)),
+      66 | 67 => draw::metric(2, Some(n)),
+      74..=76 => draw::metric(3, Some(n)),
       68 | 69 => format!("{n:.1}/s"),
       70 | 71 => draw::bytes(n),
       72 | 73 => format!("{n:.0}"),
@@ -256,6 +257,10 @@ pub struct Browser {
   pub hold: HashMap<Key, usize>,
   pub focus: HashSet<String>,
   pub only_focus: bool,
+  /// Programs left out of the list, by file name in lower case.
+  pub hidden: BTreeSet<String>,
+  /// A process of a hidden program that is shown because something jumped to it.
+  pub reveal: Option<Key>,
   pub hide_system: bool,
   pub paused: bool,
   pub offset: usize,
@@ -336,6 +341,10 @@ impl View {
     for (i, p) in ps.iter().enumerate() {
       if (b.hide_system && p.kind() == 2)
         || (b.only_focus && !b.focus.contains(&p.name.to_ascii_lowercase()))
+        || (terms.is_empty()
+          && !b.hidden.is_empty()
+          && b.reveal != Some(p.key())
+          && b.hidden.contains(&p.name.to_ascii_lowercase()))
         || !matches(p, &terms)
       {
         b.marks.remove(&p.key());
@@ -560,6 +569,75 @@ impl View {
     self.side_offset = 0;
     self.hidden = false;
   }
+  /// The row the arrow keys are on. An app counts when all its processes are selected.
+  pub fn cursor(&self) -> Option<usize> {
+    let marks = &self.browser.marks;
+    let key = |&i: &usize| self.sample.rows[i].key();
+    self.rows.iter().position(|r| match *r {
+      Row::App(g) => {
+        let members = &self.browser.groups[g].members;
+        members.len() == marks.len() && members.iter().all(|i| marks.contains(&key(i)))
+      }
+      Row::Item(i, ..) => Some(key(&i)) == self.selected,
+      _ => false,
+    })
+  }
+  /// Moves to the next or previous process or app.
+  pub fn step(&mut self, down: bool, ctrl: bool, shift: bool) {
+    let stop = |r: &Row| matches!(r, Row::Item(..)) || !shift && matches!(r, Row::App(_));
+    let pos = self.cursor();
+    let next = if down {
+      let start = pos.map_or(0, |n| n + 1);
+      (start..self.rows.len()).find(|&n| stop(&self.rows[n]))
+    } else {
+      let end = pos.unwrap_or(self.rows.len());
+      (0..end).rev().find(|&n| stop(&self.rows[n]))
+    };
+    if let Some(n) = next {
+      self.go(n, ctrl, shift);
+    }
+  }
+  fn go(&mut self, n: usize, ctrl: bool, shift: bool) {
+    if !ctrl {
+      // A click on a selected row clears it. A key never should.
+      self.browser.marks.clear();
+      self.selected = None;
+    }
+    self.activate(n, false, ctrl, shift);
+  }
+  /// Opens or closes the current row. When there is nothing to do, goes in or out one level.
+  pub fn fold(&mut self, open: bool) {
+    let Some(n) = self.cursor() else { return };
+    let level = |r: &Row| match *r {
+      Row::App(_) => Some(0),
+      Row::Item(_, depth, _) => Some(depth),
+      _ => None,
+    };
+    let b = &self.browser;
+    let (can, is) = match self.rows[n] {
+      Row::App(g) => (true, b.expanded.contains(&b.groups[g].id)),
+      Row::Item(i, _, true) => (true, !b.closed.contains(&self.sample.rows[i].key())),
+      Row::Item(i, ..) => {
+        let p = &self.sample.rows[i];
+        let inner = !p.windows.is_empty() || !p.services.is_empty();
+        (inner, b.windows.contains(&p.key()))
+      }
+      _ => return,
+    };
+    let depth = level(&self.rows[n]);
+    if can && is != open {
+      self.activate(n, true, false, false);
+    } else if !open {
+      if let Some(parent) = (0..n)
+        .rev()
+        .find(|&k| level(&self.rows[k]).is_some_and(|d| Some(d) < depth))
+      {
+        self.go(parent, false, false);
+      }
+    } else if self.rows.get(n + 1).is_some_and(|r| level(r) > depth) {
+      self.step(true, false, false);
+    }
+  }
 }
 
 #[derive(Default)]
@@ -678,6 +756,38 @@ mod tests {
     assert_eq!(v.browser.filtered.len(), 6);
   }
   #[test]
+  fn arrow_keys_reach_apps_and_open_them() {
+    let mut v = fixture();
+    v.browser.mode = 0;
+    for row in &mut v.sample.rows[..2] {
+      row.image = "C:\\app.exe".into();
+    }
+    v.sample.rows[0].app = true;
+    v.rebuild();
+    let rows = v.rows.len();
+    v.step(true, false, false);
+    assert!(matches!(v.rows[v.cursor().unwrap()], Row::App(_)));
+    assert_eq!(v.browser.marks.len(), 2);
+    v.fold(true);
+    assert_eq!(v.rows.len(), rows + 2);
+    v.fold(true);
+    assert_eq!(v.browser.marks.len(), 1);
+    v.fold(false);
+    assert_eq!(v.browser.marks.len(), 2);
+    v.fold(false);
+    assert_eq!(v.rows.len(), rows);
+    v.browser.mode = 1;
+    v.rebuild();
+    v.browser.marks.clear();
+    v.selected = None;
+    v.step(true, false, false);
+    let open = v.rows.len();
+    v.fold(false);
+    assert!(v.rows.len() < open);
+    v.fold(true);
+    assert_eq!(v.rows.len(), open);
+  }
+  #[test]
   fn service_children_follow_their_host_without_inflating_counts() {
     let mut v = fixture();
     v.browser.mode = 2;
@@ -721,6 +831,20 @@ mod tests {
     v.query = "JOB2 | 6".into();
     v.rebuild();
     assert_eq!(v.rows.len(), 2);
+  }
+  #[test]
+  fn hidden_programs_are_found_by_search_and_by_jumping() {
+    let mut v = fixture();
+    v.browser.hidden.insert("job2".into());
+    v.rebuild();
+    assert_eq!(v.browser.filtered.len(), 5);
+    v.query = "job2".into();
+    v.rebuild();
+    assert_eq!(v.browser.filtered.len(), 1);
+    let key = v.sample.rows[1].key();
+    tools::jump(&mut v, key);
+    assert_eq!(v.selected, Some(key));
+    assert_eq!(v.browser.filtered.len(), 6);
   }
   #[test]
   fn range_and_toggle_track_identity() {

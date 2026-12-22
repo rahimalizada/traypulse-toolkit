@@ -590,6 +590,8 @@ impl Window {
         } else {
           break;
         };
+        // Preferences are per thread, and some texts are made here.
+        settings::initialize();
         if !matches!(request, Request::History(_)) {
           if let Some(e) = &mut recorder {
             e.release_view();
@@ -1261,6 +1263,32 @@ impl Window {
     }
   }
 
+  /// The open page's place in the tab bar.
+  pub fn tab(&self) -> usize {
+    [
+      self.page.is_some(),
+      self.services.is_some(),
+      self.startup.is_some(),
+      self.connection.is_some(),
+      self.timeline.is_some(),
+      self.components.is_some(),
+      self.options.is_some(),
+      self.about.is_some(),
+    ]
+    .iter()
+    .position(|&open| open)
+    .map_or(0, |i| i + 1)
+  }
+  /// Scrolls the process list so the row the keys are on can be seen.
+  unsafe fn show_cursor(&mut self, hwnd: HWND) {
+    if let Some(n) = self.view.cursor() {
+      let v = &mut self.view;
+      v.first = v
+        .first
+        .clamp((n as i32 - self.layout.page() + 1).max(0), n as i32);
+    }
+    self.update(hwnd);
+  }
   /// Pages whose toolbar has only the two buttons every page has.
   fn simple_page(&self) -> bool {
     self.page.is_some()
@@ -2483,26 +2511,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           VK_F5 => win.tick(),
           VK_SPACE => tools::command(hwnd, win, 12),
           VK_UP | VK_DOWN => {
-            let v = &mut win.view;
-            let pos = v.rows.iter().position(|r| {
-              r.index()
-                .is_some_and(|i| Some(v.sample.rows[i].key()) == v.selected)
-            });
-            let next = if wp as u16 == VK_DOWN {
-              (pos.map_or(0, |n| n + 1)..v.rows.len()).find(|&n| v.rows[n].index().is_some())
-            } else {
-              (0..pos.unwrap_or(v.rows.len()))
-                .rev()
-                .find(|&n| v.rows[n].index().is_some())
-            };
-            if let Some(n) = next {
-              v.select(n, ctrl, GetKeyState(VK_SHIFT as i32) < 0);
-              v.first = v
-                .first
-                .clamp((n as i32 - win.layout.page() + 1).max(0), n as i32);
-              win.update(hwnd);
-            }
+            let shift = GetKeyState(VK_SHIFT as i32) < 0;
+            win.view.step(wp as u16 == VK_DOWN, ctrl, shift);
+            win.show_cursor(hwnd);
           }
+          VK_LEFT | VK_RIGHT => {
+            win.view.fold(wp as u16 == VK_RIGHT);
+            win.show_cursor(hwnd);
+          }
+          VK_DELETE => tools::command(hwnd, win, 47),
+          VK_N if ctrl => tools::command(hwnd, win, 54),
           _ => {
             let code = match wp as u16 {
               VK_UP => SB_LINEUP,

@@ -18,7 +18,7 @@ pub const CARDS: i32 = STRIP + 38;
 pub const NAV_STEP: i32 = 38;
 pub const AUTO: usize = 27;
 const RELEASES: *const u16 = w!("https://github.com/rahimalizada/traypulse-toolkit/releases");
-const KEY_HELP: &str = "Ctrl+1–9    Switch pages\nCtrl+F    Search\nTab / Shift+Tab    Move focus\n↑ ↓    Navigate settings\nPage Up / Down    Scroll\nEnter / Space    Choose\nEsc    Clear search or cancel recording\nDelete    Remove the recorded shortcut\n\nRight-click a table row for actions. Drag column dividers to resize.";
+const KEY_HELP: &str = "Ctrl+1–9    Switch pages\nCtrl+Tab    Next page\nCtrl+F    Search\nTab / Shift+Tab    Move focus\n↑ ↓    Navigate settings\nPage Up / Down    Scroll\nEnter / Space    Choose\nEsc    Clear search or cancel recording\nDelete    Remove the recorded shortcut\n\nIn Processes\n↑ ↓    Select    ← →    Close or open\nDelete    End selected processes\nCtrl+N    Run new task\nCtrl+A    Select all    Ctrl+C    Copy rows\n\nRight-click a table row for actions. Drag column dividers to resize.";
 const HELP: usize = 28;
 const IMPORT: usize = 29;
 const EXPORT: usize = 30;
@@ -175,6 +175,13 @@ unsafe fn choose_font(hwnd: HWND, k: usize, p: &mut Prefs) {
 }
 pub fn pref(i: usize) -> usize {
   CURRENT.get().0[i] as usize
+}
+/// Changes a preference for this thread only.
+#[cfg(test)]
+pub fn preview(i: usize, value: u8) {
+  let mut p = CURRENT.get();
+  p.0[i] = value;
+  CURRENT.set(p);
 }
 pub fn set(i: usize, value: u8) {
   let mut p = CURRENT.get();
@@ -394,6 +401,7 @@ pub fn hint(k: usize) -> &'static str {
     MONO => "Fixed-width text, paths and addresses",
     OVERVIEW => "Automatic hides the charts in short windows",
     SYSTEM => "Hide the System group in Processes",
+    UNITS => "Sizes and speeds · Mbps shows network speed in bits",
     SIDE => "Side shows a compact vertical page rail",
     BACKDROP => "Windows 11 frame effect · solid fallback on older builds",
     REOPEN => "Choose the page when returning to the open window",
@@ -439,7 +447,14 @@ pub fn options(k: usize) -> Vec<&'static str> {
       "YYYY/MM/DD",
       "ISO 8601",
     ],
-    UNITS => vec!["1024 · KB", "1000 · kB", "1024 · KiB"],
+    UNITS => vec![
+      "1024 · KB",
+      "1000 · kB",
+      "1024 · KiB",
+      "1024 · KB · Mbps",
+      "1000 · kB · Mbps",
+      "1024 · KiB · Mbps",
+    ],
     CLOCK => vec!["Automatic", "24 h", "12 h"],
     BACKDROP => vec!["Off", "Mica", "Acrylic"],
     START => PAGES[..8].to_vec(),
@@ -1031,6 +1046,12 @@ pub unsafe fn key(hwnd: HWND, edit: HWND, msg: &MSG) -> bool {
   }
   if ctrl && !alt && !shift && (VK_1..=VK_9).contains(&v) {
     PostMessageW(hwnd, OPTIONS, (v - VK_1) as usize, 0);
+    return true;
+  }
+  if ctrl && !alt && v == VK_TAB {
+    let page = APP.with(|a| a.borrow().as_ref().map_or(0, Window::tab));
+    let step = if shift { PAGES.len() - 1 } else { 1 };
+    PostMessageW(hwnd, OPTIONS, (page + step) % PAGES.len(), 0);
     return true;
   }
   let Some((_, n, first, len)) = state else {
