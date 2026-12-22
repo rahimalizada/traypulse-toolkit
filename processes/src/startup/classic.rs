@@ -358,13 +358,16 @@ fn disposable_shortcut_preserves_arguments_and_removes_only_link() {
       .unwrap();
   }
   let result = shortcut(&path);
+  // The temp folder can be a short name such as RUNNER~1; the link holds the long one.
+  let real = target.canonicalize().unwrap();
+  let found = result.as_ref().ok().and_then(|r| r.0.canonicalize().ok());
   remove_item(&path).unwrap();
   let contents = std::fs::read_to_string(&target).unwrap();
   std::fs::remove_file(&target).unwrap();
   std::fs::remove_dir(dir).unwrap();
   assert_eq!(contents, "sample");
   let (actual, cmd) = result.unwrap();
-  assert!(actual.as_os_str().eq_ignore_ascii_case(target.as_os_str()));
+  assert_eq!(found, Some(real));
   assert_eq!(cmd, command(&actual.to_string_lossy(), args));
 }
 fn toggled(old: Option<&[u8]>, current: State) -> Result<[u8; 12], String> {

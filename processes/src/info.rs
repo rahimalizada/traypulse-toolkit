@@ -45,16 +45,13 @@ pub fn session(id: u32) -> Arc<str> {
         if WTSQuerySessionInformationW(null_mut(), id, WTSConnectState, &mut status, &mut size) != 0
           && !status.is_null()
         {
-          let state = if size >= 4 {
-            match status.cast::<i32>().read_unaligned() {
-              n if n == WTSActive => "active",
-              n if n == WTSDisconnected => "disconnected",
-              n if n == WTSConnected => "connected",
-              n if n == WTSIdle => "idle",
-              _ => "other",
-            }
-          } else {
-            "unknown"
+          let state = match std::slice::from_raw_parts(status.cast::<i32>(), size as usize / 4) {
+            [] => "unknown",
+            [n, ..] if *n == WTSActive => "active",
+            [n, ..] if *n == WTSDisconnected => "disconnected",
+            [n, ..] if *n == WTSConnected => "connected",
+            [n, ..] if *n == WTSIdle => "idle",
+            _ => "other",
           };
           WTSFreeMemory(status.cast());
           return format!("{s} · {state}").into();
@@ -353,12 +350,14 @@ pub(super) fn version(path: &str) -> [String; 3] {
       &mut ptr,
       &mut n,
     ) == 0
-      || n < 4
+      || ptr.is_null()
     {
       return Default::default();
     }
-    let lang = ptr.cast::<u16>();
-    let prefix = format!("\\StringFileInfo\\{:04x}{:04x}\\", *lang, *lang.add(1));
+    let [lang, page, ..] = std::slice::from_raw_parts(ptr.cast::<u16>(), n as usize / 2) else {
+      return Default::default();
+    };
+    let prefix = format!("\\StringFileInfo\\{lang:04x}{page:04x}\\");
     ["FileDescription", "CompanyName", "FileVersion"].map(|field| {
       if VerQueryValueW(
         buf.as_ptr().cast(),
