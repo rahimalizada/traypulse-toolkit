@@ -112,6 +112,17 @@ impl Drop for Sampler {
   }
 }
 type Values = BTreeMap<String, f64>;
+/// Windows gives each core's base speed, and how fast it runs as a share of that.
+/// A parked core runs at 0% and has no speed.
+fn speeds(base: Values, share: &Values) -> Values {
+  let cores = base.into_iter().filter(|(k, _)| !k.contains("_Total"));
+  cores
+    .filter_map(|(k, mhz)| {
+      let share = share.get(&k).filter(|&&s| s > 0.)?;
+      Some((k, mhz * share / 100.))
+    })
+    .collect()
+}
 impl Sampler {
   pub fn new() -> Self {
     Self::with_metrics(0)
@@ -128,6 +139,9 @@ impl Sampler {
       },
       previous: vec![],
     };
+    // Windows' counters now and then reject a reading, which leaves a hole in the chart.
+    // The direct one in cpu() never does, but covers at most 64 processors.
+    let direct = (1..=64).contains(&s.hardware.classes.len());
     unsafe {
       if PdhOpenQueryW(null(), 0, &mut s.query) == 0 {
         for (object, fields) in [
@@ -137,6 +151,7 @@ impl Sampler {
               "% Processor Time",
               "% Privileged Time",
               "Processor Frequency",
+              "% Processor Performance",
             ][..],
           ),
           (
@@ -179,11 +194,16 @@ impl Sampler {
           ),
         ] {
           for field in fields {
+            if direct && matches!(*field, "% Processor Time" | "% Privileged Time") {
+              continue;
+            }
             if mask != 0 {
               let metric = match (object, *field) {
                 ("GPU Engine(*)", _) => 2,
                 ("PhysicalDisk(*)", "% Idle Time") => 3,
-                ("Processor Information(*)", "Processor Frequency") => 5,
+                ("Processor Information(*)", "Processor Frequency" | "% Processor Performance") => {
+                  5
+                }
                 ("PhysicalDisk(*)", "Disk Read Bytes/sec") => 6,
                 ("PhysicalDisk(*)", "Disk Write Bytes/sec") => 7,
                 ("GPU Adapter Memory(*)", "Dedicated Usage") => 10,
@@ -286,7 +306,10 @@ impl Sampler {
     let mut d = Reading::new("cpu", "CPU", CPU);
     let mut load = self.values("% Processor Time");
     let kernel = self.values("% Privileged Time");
-    let freq = self.values("Processor Frequency");
+    let freq = speeds(
+      self.values("Processor Frequency"),
+      &self.values("% Processor Performance"),
+    );
     let average = |values: &Values| {
       let mut total = 0.;
       let mut count = 0;
@@ -323,8 +346,9 @@ impl Sampler {
           let curr = (c.IdleTime, c.KernelTime, c.UserTime);
           let (idle, k, u) = std::mem::replace(&mut self.previous[i], curr);
           let total = curr.1 - k + curr.2 - u;
-          if k > 0 && total > 0 {
-            let pct = |ticks: i64| (100. * ticks as f64 / total as f64).clamp(0., 100.);
+          if k > 0 {
+            // A sleeping core may count no time at all: that is 0%.
+            let pct = |ticks: i64| (100. * ticks as f64 / total.max(1) as f64).clamp(0., 100.);
             load.insert(format!("0,{i}"), pct(total - curr.0 + idle));
             privileged.insert(format!("0,{i}"), pct(curr.1 - k - curr.0 + idle));
           }
@@ -338,11 +362,7 @@ impl Sampler {
       load.remove("_Total").or_else(|| average(&load)),
       "%",
     );
-    d.add(
-      "Speed",
-      freq.get("_Total").copied().or_else(|| average(&freq)),
-      "MHz",
-    );
+    d.add("Speed", average(&freq), "MHz");
     d.add(
       "Kernel",
       privileged
@@ -1003,6 +1023,30 @@ mod tests {
     p.hidden.insert("memory".into());
     assert!(!p.export().contains("memory"));
     assert!(p.export().contains("Load\t50%"));
+  }
+  #[test]
+  fn speed_follows_the_share_of_base_speed() {
+    let list = |v: [(&str, f64); 3]| v.map(|(k, n)| (k.to_string(), n)).into();
+    let base = list([("0,0", 2000.), ("0,1", 1400.), ("_Total", 1700.)]);
+    let share = list([("0,0", 215.), ("0,1", 0.), ("_Total", 180.)]);
+    assert_eq!(speeds(base, &share), Values::from([("0,0".into(), 4300.)]));
+  }
+  #[test]
+  fn processor_load_has_no_holes() {
+    let mut sampler = Sampler::new();
+    sampler.cpu();
+    for _ in 0..20 {
+      std::thread::sleep(std::time::Duration::from_millis(100));
+      let d = sampler.cpu();
+      let missing = d
+        .charts
+        .iter()
+        .filter(|c| c.unit == "%" && c.value.is_none());
+      assert_eq!(
+        missing.map(|c| &c.name).collect::<Vec<_>>(),
+        Vec::<&String>::new()
+      );
+    }
   }
   #[test]
   fn samples_live_windows_counters() {
