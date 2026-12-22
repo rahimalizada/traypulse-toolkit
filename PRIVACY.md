@@ -2,14 +2,27 @@
 
 TrayPulse Toolkit collects no personal information and no other data.
 
-- It reads your PC's total CPU and memory usage, to draw its tray icons, and
-  its battery state and power settings, for Keep monitor on and Turn off
-  monitor.
-- It saves two things in the Windows registry: which CPU core types the CPU
-  icon counts, and, while Keep monitor on or Turn off monitor has changed them,
-  your original screen and sleep times, to put them back. Both stay on your PC.
+- The tray icons read your PC's total CPU and memory usage, and its battery
+  state and power settings, for Keep monitor on and Turn off monitor.
+- The TrayPulse window, while it is open, reads what Windows reports about your
+  PC to show it to you: running programs with their paths, command lines and
+  users, services, startup items, network connections and hardware.
+- It saves its settings in the Windows registry, under
+  `HKEY_CURRENT_USER\Software\TrayPulse Toolkit`. They include the names of
+  programs you set a rule for and, while Keep monitor on or Turn off monitor has
+  changed them, your original screen and sleep times, to put them back.
+- It saves column layouts and lists you choose, such as focused programs, in
+  `%LOCALAPPDATA%\TrayPulse Toolkit`.
+- History is off until you start it. A recording is saved in that same folder,
+  or one you pick. It holds performance readings, program names, process IDs and
+  start times. If you watch a program, it also holds that program's path.
+  History → ••• deletes recordings.
+- Files you export or copy hold what you chose to export or copy.
+- All of this stays on your PC. Uninstalling removes the settings in the
+  registry. Delete the `TrayPulse Toolkit` folder, and any History folder you
+  picked, to remove the rest.
 - It never connects to the internet and sends nothing to anyone, the developer
-  included.
+  included. Links, such as Releases, open in your browser when you click them.
 - It has no account, no ads, no analytics and no crash reporting.
 
 This applies to every version: the Microsoft Store app, the installer and the
@@ -18,4 +31,4 @@ portable exe.
 Questions: open an issue at
 <https://github.com/rahimalizada/traypulse-toolkit/issues>.
 
-Last updated: 2026-12-13.
+Last updated: 2026-12-22.

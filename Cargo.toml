@@ -45,6 +45,3 @@ embed-resource = "3.0.12"
 members = ["processes"]
 default-members = [".", "processes"]
 resolver = "2"
-
-[profile.dev]
-debug = 0

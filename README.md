@@ -23,15 +23,254 @@ on while you are away from it, all on about 1.5 MB of memory.
 ## Processes
 
 The installer, Store package and portable zips include `traypulse-processes.exe`.
-It runs only while its window is open. Closing the window stops sampling and
-leaves the lightweight tray app running.
+It uses native Windows controls and pauses sampling while minimized.
+Closing the window exits the companion and leaves the tray app running.
 
-Search by name or process ID (Ctrl+F), click a column to sort each group,
-or select a process to see its details. Click it again to see the PC summary.
+The first start shows a welcome page with three choices (theme, start with
+Windows, close to tray) and a few tips. **About → Welcome page** shows it again.
+
+The window opens on **Processes**, with **Performance**, **Services**, **Startup**,
+**Connections**, **History**, **Components**, **Settings** and **About** tabs.
+Click **Processes** to choose Apps, Tree, List or Users.
+The first three toolbar buttons switch directly between Apps, Tree and
+List. The fourth opens Columns. The three-dot button opens Tools.
+
+The following mouse and keyboard instructions describe the Win32 window.
+Expand an app to see its processes, or a process to see its windows and hosted services.
+Press Ctrl+F to search by
+name, PID prefix, window title, browser role, path, session user or service.
+Separate alternatives with `|`. Press Esc in the field to clear it.
+Click a heading to sort. Drag headings to reorder or drag their left edges to
+resize. Use Shift+wheel to page through columns. To filter the Columns menu,
+choose Search columns, type a keyword and reopen Columns. Hover over
+a heading for its units or sampling limits.
+
+Select a process for details or select it again for the PC summary. Ctrl+click
+adds or removes a selection and Shift+click selects a range. Ctrl+click a
+group to add its members. Right-click for window controls, inspection, focus
+and confirmed process actions. Space pauses updates and F5 refreshes once.
+In Inspect process, F5 refreshes the same process and Esc closes the report.
+The column layout and executable focus list are saved under LocalAppData.
+Command lines can contain sensitive data. Check selected columns before
+copying rows or exporting CSV.
+
+Drop a file or folder to check owners reported by Windows Restart Manager.
+Folder checks cover up to 256 files at the top level. Retry repeats the check.
+The three-dot menu opens Task Manager, Resource Monitor and Task Scheduler.
+**Run new task…** there starts a program, folder, document or web address,
+as administrator if you choose. **Restart Explorer…** asks first, then restarts
+the taskbar and desktop. Open folder windows may close.
+**Restart as administrator** reopens the window with administrator rights after
+the Windows prompt. A running recording stops. The tray app keeps normal rights.
+Growth alerts are local hints based on repeated increases or prolonged idle
+time with a missing parent. They never change a process automatically.
 The charts keep the latest 60 readings in memory. Disk and network charts
 show system activity. The I/O columns include all reads and writes attributed
 to a process, including non-disk I/O. GPU usage shows the busiest engine.
-A dash means a reading is unavailable or still warming up.
+When a disk or network column is enabled, the companion requests a real-time
+Windows event tracing session. It aggregates byte and operation counts in
+memory without writing a trace file. Totals start with this session. Disk
+activity from threads that exit between samples may be missing.
+
+If Windows denies access to these counters, either companion can request
+administrator access through Windows User Account Control once per launch.
+Approval restarts that companion with administrator rights, including its
+process controls. The tray app stays at its original privilege level.
+Cancel to continue with limited counters. Start either companion directly
+with `--standard` to suppress the request. The default layout falls back to
+general I/O read and write. A dash means unavailable or warming up.
+Power impact is an estimate based on the higher of CPU and GPU utilization.
+Power trend uses a one-minute exponential average. Neither measures watts.
+
+## Performance (Win32)
+
+Click **Performance** to switch from process sampling to device charts.
+Select a device on the left or use the up and down arrows. Search filters
+devices and their details, including adapter addresses. Scroll the list and
+the details separately. Click **Overview** to compare devices, then click a
+chart to inspect that device.
+
+- Click the period button to cycle through 60 seconds, 2 minutes and 5 minutes.
+  Hover over a chart to read a sample. **Fixed** uses a 100% ceiling for
+  percentages and rounded ranges for other units. **Auto** fits recent values.
+- Right-click for core filters, ordering, hiding and restoring devices.
+  Ctrl+C copies the current details or the visible overview. Adapter details
+  can include IP addresses.
+- Space pauses or resumes collection. F5 requests a sample. Esc returns to
+  Processes when the search field is inactive. Leaving Performance releases
+  device history and resets the view. No separate service is required.
+
+Windows and hardware support determine the counters, firmware details and
+drive health data available. A dash means unavailable or still warming up.
+Charge and power describe the system aggregate. Per-battery health is the
+reported full-charge capacity divided by design capacity and can exceed 100%.
+A missing SMART result does not establish drive health.
+
+## Services (Win32)
+
+Press Ctrl+F to search by display name, internal name, PID, state, startup
+type or description. Search for `packaged` or `protected` to find those
+services. Click a header to sort, use the arrow beside Status for Running
+or Stopped, or right-click a header to restrict search to one column.
+Esc clears filters when the table has focus. Drag a divider to resize a
+column or double-click it to reset its width.
+
+With the list focused, type a letter or digit repeatedly to cycle through
+matching display names. Enter opens the host in Processes. Ctrl+C copies a
+row. Right-click for details, dependencies, copying the service name,
+Windows Services and service controls. Space pauses updates. F5 reloads
+configuration and status.
+
+Start, stop, restart, startup changes and deletion require confirmation.
+Windows controls access. TrayPulse does not stop dependent services or
+override launch protection. Deletion removes the service registration
+and configuration, leaving the executable in place. Windows can defer
+removal until the service stops and open handles close.
+
+## Startup (Win32)
+
+Startup checks the current user's and all users' Run values and Startup
+folders, including 32-bit machine Run values, current-user app packages
+and scheduled tasks triggered at logon or boot outside the Windows task
+folder. It refreshes while visible every 10 seconds. Space pauses updates
+and F5 refreshes immediately.
+
+Search for an item, publisher, command or original registration name.
+Click a header to sort or use the Location arrow to filter by source.
+Drag a column divider to resize it or double-click to reset it.
+Select an item and press Enter to locate its file or Ctrl+C to copy its
+command. File missing means Windows reported the target was absent.
+
+Click the switch to enable or disable an item. The context menu also
+offers removal (Delete). Confirm the exact source before continuing.
+Removal deletes the Run value, the file or shortcut in the Startup folder,
+or the entire scheduled task including its other triggers. Packaged apps
+can only be toggled. Unknown and policy-managed states are read-only.
+Windows may require administrator rights for changes affecting other users.
+
+## Connections (Win32)
+
+Connections shows local and remote addresses, ports, protocol, status and
+the owning process. It refreshes every second while visible. Space
+pauses updates and F5 refreshes immediately.
+
+Search for an exact port or process ID, a process name, address or note.
+Use `|` for alternatives. The Protocol and Status arrows filter together.
+Click a column to sort. Use the toolbar to hide system and unowned rows
+or group by app. Enter or the arrow keys expand and collapse groups.
+TrayPulse remembers the view, expanded apps and column widths.
+
+Double-click an endpoint to inspect its process. Right-click to copy an
+address, pin an endpoint or add a note. Ctrl+C copies the row. F2 edits
+a note in the search box. Enter saves and Escape cancels. Notes and pins
+last while the endpoint remains on the open tab.
+
+Closing a connection requires confirmation and administrator rights.
+Only established IPv4 TCP connections with a verified non-system owner
+are eligible. TrayPulse checks the endpoints and creation times again
+before asking Windows to disconnect. Ending the owning process is a
+separate confirmed action that can interrupt other work.
+
+## History (Win32)
+
+Recording starts off. In **History → •••**, choose **Start local recording**.
+The companion samples while open, including when minimized. Closing it stops
+recording. The tray app never records. Gaps remain visible after interruptions.
+
+- Click a metric to display it, use **+** for another lane or drag it onto
+  a chart to overlay it. **More readings** lists recorded device metrics.
+  Drag titles to reorder lanes and separators to resize them.
+- Open the duration menu for presets, custom local dates or recorded peaks
+  and gaps. Wheel over a chart to zoom. Drag the overview to pan.
+  Click a moment or drag a range, then choose **Zoom to selection**.
+  Arrow keys step through samples. End follows live and Escape clears.
+- **Moment** lists sampled instances. **Range** reports averages, peaks,
+  recorded duration and transfer totals. Search by name or PID. Click a
+  column to sort, use Shift+wheel for more columns and double-click to
+  inspect a still-running process. Right-click to copy or overlay its curve.
+- Right-click a process in **Processes** and choose **Watch process**.
+  One program can be watched independently of system recording, including
+  later launches from the same path. If Windows withholds the path, only
+  that instance is eligible. **Process observation** lets you inspect runs,
+  stop, resume or delete. Resume is explicit after restarting the companion.
+
+**Storage and recording** controls the folder, recording detail, precision,
+retention and quota. The default is `%LOCALAPPDATA%\TrayPulse Toolkit\History`.
+Folder changes leave previous files in place. Recordings contain process
+names, IDs and start times. Observations also store the executable path.
+Choose a private local folder.
+
+A reading is taken every 500 ms and every one is saved, in groups of ten
+behind a five-second summary with averages and peaks. Short ranges show each
+reading and long ranges use the summaries. Up to ten minutes stay in memory,
+capped at 6 MiB per stream. Each reading holds up to 20 busy processes by
+default. Missing readings display a dash. A stopped or interrupted interval
+may have a partial group. Default retention is 30 days and 2 GiB, whichever
+comes first, with minute compaction after seven days. On a busy PC, 2 GiB
+holds about five days. Observations have a seven-day, 32 MiB sublimit.
+Retention evicts whole file segments. Queries limit chart resolution and
+report incomplete results after 2,048 instances. Recordings from earlier
+releases stay readable. Earlier releases cannot read new recordings.
+
+## Components (Win32)
+
+Press **Ctrl+7** or launch `traypulse-processes.exe --components`. Use Left and
+Right to switch sections, Up and Down to select a setting, and Enter to change
+it. Ctrl+F searches the current section. Changes save per Windows user and
+apply to the matching tray executable. Restart an older tray with the new
+executable to pick them up.
+
+- **Tray** controls CPU and memory icon visibility, style, hover card,
+  right-click behavior and the optional quick panel shortcut. Launch the tray
+  again to open its menu if both icons are hidden.
+- **Quick panel** shows CPU, memory, GPU and network charts and the three busiest executable
+  names by CPU. Use Tab, Enter and Escape. The classic tray menu still has the
+  core filters and monitor power controls.
+- **Desktop monitor** and **Taskbar monitor** start off. The latter floats just
+  inside the display's work area so Windows keeps its taskbar buttons. A missing
+  display falls back to primary. Drag an unlocked desktop monitor to move it
+  for this session. Click to open the panel or right-click for controls.
+  Disable click-through in Components to interact with the monitor again.
+- **Thresholds** shows available readings and lets you select high and critical
+  limits, a hold time, and individual or global resets. A dash means no reading.
+  Warning colors apply to displayed values. They do not start recording.
+
+The panel and monitors share one on-demand Win32 companion. Closing the panel
+releases its process snapshots. The companion exits when no cards or monitors
+remain open, or when the tray exits.
+
+## Settings (Win32)
+
+Press **Ctrl+8** or run `traypulse-processes.exe --settings`. Ctrl+1 through
+Ctrl+8 switch pages. Search with Ctrl+F, use Tab and the arrow keys to move
+between settings, and press Enter to choose. F1 shows keyboard help.
+
+- Choose regional date and time formats, byte units, theme, accent, interface
+  size and installed fonts. The automatic date format follows the Windows region
+  settings. TrayPulse is in English only. Windows controls high contrast,
+  graphics adapter selection and backdrop availability.
+- Choose the startup page, tray return behavior and refresh rates. The global
+  shortcut and optional close-to-tray mode use the matching tray executable.
+  The default closes the companion and releases its resources. A hidden
+  companion keeps its state and pauses normal sampling. Elevated windows exit
+  on close. Explicit recording and watches have their own lifecycle.
+- To record a shortcut, choose **Keyboard shortcuts → Global shortcut** and
+  press Ctrl or Alt with a letter, number or F1–F11. Esc cancels and Delete
+  clears it. Windows reserves some combinations.
+- Import and export use a versioned `.tpsettings` file. Import validates the
+  file before asking to replace portable preferences. Sign-in registration,
+  privilege requests, global shortcuts, tray icon configuration, process
+  lists, history, notes and rules stay local. Resetting Settings keeps sign-in
+  registration, Components, saved column layouts, history and rules.
+- **Rules** set a program's priority or efficiency mode each time it starts.
+  Choose **Add…** and pick the program's file, or right-click a process and
+  choose **Rule for this program**. A rule covers every program with that file
+  name. The tray app applies rules within about a second, also when this window
+  is closed. It checks for new programs only while a rule is on. Windows can
+  refuse protected programs and programs running as administrator. Pausing or
+  deleting a rule leaves running programs as they are until they restart.
+- **Data and history** opens the History controls.
+  **Updates** opens the project releases page on demand.
 
 ## Keep monitor on
 
@@ -183,7 +422,6 @@ once, and a running exe cannot be overwritten.
 | Git | getting the code | `winget install Git.Git` |
 | Rust (rustup) | every build | `winget install Rustlang.Rustup` |
 | A C toolchain | the app icon and version info in the exe; with MSVC also the linker | GNU or MSVC, below |
-| Windows SDK with `fxc.exe` | GPUI Kit shaders in Processes | Visual Studio Installer → Windows SDK |
 | Inno Setup 6 | the setup exe (optional) | `winget install JRSoftware.InnoSetup` |
 
 Open a new terminal after installing, so the new commands are on `PATH`.
@@ -233,7 +471,7 @@ cargo build --release
 ```
 
 Keep `traypulse-toolkit.exe` and `traypulse-processes.exe` together. To build only
-the tray app without GPUI Kit, use `cargo build --release -p traypulse-toolkit`. Copy the tray app
+the tray app, use `cargo build --release -p traypulse-toolkit`. Copy the tray app
 anywhere you like before first use (see [Tray order](#tray-order) for why
 before first use).
 
@@ -306,9 +544,9 @@ or change `MEM_GUID` and `CPU_GUID` in
 
 ## Privacy
 
-TrayPulse Toolkit collects no data. It reads your PC's total CPU and memory usage,
-its battery state and its power settings, saves only its own settings on your PC,
-writes no files and never connects to the internet. This applies to every version:
+TrayPulse Toolkit collects no data and never connects to the internet. What it
+reads stays on your PC: its settings, column layouts and, only if you start
+recording, History files with program names. This applies to every version:
 the installer, the portable exe and TrayPulse Toolkit from the Microsoft Store. The
 full policy is in [PRIVACY.md](PRIVACY.md).
 

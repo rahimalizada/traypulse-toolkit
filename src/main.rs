@@ -8,10 +8,17 @@
 // The preview build replaces main, which leaves the tray loop unused.
 #![cfg_attr(feature = "preview", allow(dead_code, unused_imports))]
 
+#[allow(dead_code)]
+mod components;
 mod overlay;
 mod power;
+#[allow(dead_code)]
+mod preferences;
 #[cfg(feature = "preview")]
 mod preview;
+mod resident;
+#[allow(dead_code)]
+mod rules;
 
 use std::cell::Cell;
 use std::mem::{size_of, zeroed};
@@ -74,7 +81,28 @@ const WM_BADGE: u32 = WM_APP + 2;
 // left to restore.
 const WM_END_KEEP_ON: u32 = WM_APP + 3;
 const TIMER_ID: usize = 1;
-const REFRESH_MS: u32 = 250;
+const REFRESH_MS: [u32; 4] = [250, 500, 1000, 2000];
+thread_local! {
+  static OPEN_KEY: Cell<(i32,u8,u8)> = const { Cell::new((3,0,0)) };
+}
+unsafe fn load_preferences(hwnd: HWND) -> bool {
+  use preferences::*;
+  let p = Prefs::read().0;
+  SetTimer(hwnd, TIMER_ID, REFRESH_MS[p[TRAY_RATE] as usize], None);
+  let (id, m, k) = OPEN_KEY.get();
+  if (m, k) == (p[MODS], p[KEY]) {
+    return true;
+  }
+  let next = 7 - id;
+  if p[KEY] != 0 && RegisterHotKey(hwnd, next, p[MODS] as u32 | MOD_NOREPEAT, p[KEY] as u32) == 0 {
+    return false;
+  }
+  if k != 0 {
+    UnregisterHotKey(hwnd, id);
+  }
+  OPEN_KEY.set((next, p[MODS], p[KEY]));
+  true
+}
 const QUIT_CMD: usize = 1;
 const CORES_CMD: usize = 2; // plus the index in CORE_LABELS
 const TURN_OFF_CMD: usize = 100;
@@ -501,7 +529,7 @@ fn show(hwnd: HWND, gauge: &Gauge, action: u32, percent: u32) {
   let mut data = notify_data(hwnd, gauge.guid);
   data.uFlags |= NIF_ICON | NIF_TIP | NIF_MESSAGE;
   data.uCallbackMessage = WM_TRAY;
-  data.hIcon = (gauge.draw)(percent, gauge.levels);
+  data.hIcon = resident::icon(gauge, percent);
   let label = gauge.label;
   copy_text(&mut data.szTip, &format!("{label} {percent}%"));
   unsafe {
@@ -920,13 +948,8 @@ fn check_power(hwnd: HWND) {
 
 fn refresh(hwnd: HWND) {
   let mem = mem_percent();
-  if SHOWN_MEM.replace(mem) != mem {
-    show(hwnd, &MEM, NIM_MODIFY, mem);
-  }
-  let cpu = cpu_percent();
-  if SHOWN_CPU.replace(cpu) != cpu {
-    show(hwnd, &CPU, NIM_MODIFY, cpu);
-  }
+  resident::update(hwnd, &MEM, 1, mem, &SHOWN_MEM);
+  resident::update(hwnd, &CPU, 0, cpu_percent(), &SHOWN_CPU);
   if KEEP_ON
     .get()
     .is_some_and(|keep_on| badge_minutes(&keep_on) != BADGE_MINUTES.get())
@@ -941,8 +964,12 @@ fn add_icons(hwnd: HWND) {
   for guid in [MEM_GUID, CPU_GUID] {
     unsafe { Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, guid)) };
   }
-  show(hwnd, &MEM, NIM_ADD, 0);
-  show(hwnd, &CPU, NIM_ADD, 0);
+  if resident::CONFIG.get().0[1] != 0 {
+    show(hwnd, &MEM, NIM_ADD, 0)
+  }
+  if resident::CONFIG.get().0[0] != 0 {
+    show(hwnd, &CPU, NIM_ADD, 0)
+  }
   SHOWN_MEM.set(u32::MAX);
   SHOWN_CPU.set(u32::MAX);
   refresh(hwnd);
@@ -1002,9 +1029,11 @@ fn show_menu(hwnd: HWND) {
       TASK_MANAGER_CMD,
       wide("Windows Task Manager").as_ptr(),
     );
+    AppendMenuW(menu, MF_STRING, 105, wide("Quick panel").as_ptr());
     let label = wide("Quit TrayPulse Toolkit");
     AppendMenuW(menu, MF_STRING, QUIT_CMD, label.as_ptr());
     match pick(hwnd, menu) {
+      105 => resident::send(hwnd, components::PANEL),
       TASK_MANAGER_CMD => open_task_manager(hwnd),
       QUIT_CMD => {
         DestroyWindow(hwnd);
@@ -1084,21 +1113,24 @@ fn start_process(mut command: Vec<u16>) -> bool {
 /// Standalone tray downloads still work without the optional companion.
 fn open_processes(hwnd: HWND) {
   unsafe {
-    let window = FindWindowW(null(), wide("TrayPulse Toolkit — Processes").as_ptr());
+    let title = wide("TrayPulse Toolkit — Processes");
+    let window = FindWindowW(null(), title.as_ptr());
     if !window.is_null() {
-      if IsIconic(window) != 0 {
+      if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
         ShowWindow(window, SW_RESTORE);
       }
+      PostMessageW(window, preferences::RESTORE, 0, 0);
       SetForegroundWindow(window);
       return;
     }
   }
-  if !std::env::current_exe().is_ok_and(|path| {
+  if let Ok(path) = std::env::current_exe() {
     let exe = path.with_file_name("traypulse-processes.exe");
-    start_process(wide(&format!("\"{}\"", exe.display())))
-  }) {
-    open_task_manager(hwnd);
+    if exe.is_file() && start_process(wide(&format!("\"{}\"", exe.display()))) {
+      return;
+    }
   }
+  open_task_manager(hwnd);
 }
 
 /// Brings an open Task Manager to the front, showing it if it is hidden or
@@ -1135,8 +1167,24 @@ unsafe extern "system" fn window_proc(
   lparam: LPARAM,
 ) -> LRESULT {
   match msg {
+    WM_TIMER if wparam == resident::RULES_TIMER => resident::check_rules(),
     WM_TIMER => refresh(hwnd),
-    WM_TRAY if (lparam as u32 & 0xFFFF) == WM_RBUTTONUP => show_menu(hwnd),
+    rules::RULES => return resident::rules_message(hwnd, wparam),
+    preferences::RELOAD => return if load_preferences(hwnd) { 1 } else { -1 },
+    WM_HOTKEY if wparam as i32 == OPEN_KEY.get().0 => open_processes(hwnd),
+    components::APPLY => resident::apply(hwnd),
+    components::MENU => show_menu(hwnd),
+    components::PANEL => resident::send(hwnd, components::PANEL),
+    WM_HOTKEY if wparam == 2 => resident::send(hwnd, components::PANEL),
+    WM_TRAY if (lparam as u32 & 0xffff) == WM_MOUSEMOVE => resident::hover(hwnd),
+    WM_TRAY
+      if (lparam as u32 & 0xffff) == WM_RBUTTONUP
+        && resident::CONFIG.get().0[components::RIGHT] != 0 =>
+    {
+      resident::send(hwnd, components::PANEL)
+    }
+    WM_TRAY if matches!(lparam as u32 & 0xffff, WM_RBUTTONUP | WM_CONTEXTMENU) => show_menu(hwnd),
+    WM_TRAY if matches!(lparam as u32 & 0xffff, 0x400 | 0x401) => open_processes(hwnd),
     WM_TRAY if (lparam as u32 & 0xFFFF) == WM_LBUTTONUP => open_processes(hwnd),
     WM_BADGE if lparam as u32 == WM_RBUTTONUP => show_menu(hwnd),
     WM_BADGE if lparam as u32 == WM_LBUTTONUP => {
@@ -1157,7 +1205,15 @@ unsafe extern "system" fn window_proc(
     WM_HOTKEY if wparam == TURN_OFF_HOTKEY as WPARAM => start_turn_off_monitor(""),
     WM_DESTROY => {
       end_keep_on(hwnd);
+      RemovePropW(hwnd, windows_sys::core::w!("TrayPulse.ComponentsV1"));
+      UnregisterHotKey(hwnd, OPEN_KEY.get().0);
+      RemovePropW(hwnd, windows_sys::core::w!("TrayPulse.SettingsV1"));
       UnregisterHotKey(hwnd, TURN_OFF_HOTKEY);
+      UnregisterHotKey(hwnd, 2);
+      let helper = resident::widget();
+      if !helper.is_null() {
+        PostMessageW(helper, WM_CLOSE, 0, 0);
+      }
       Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, MEM_GUID));
       Shell_NotifyIconW(NIM_DELETE, &notify_data(hwnd, CPU_GUID));
       PostQuitMessage(0);
@@ -1197,6 +1253,10 @@ fn main() {
     // The handle is never closed; Windows releases it when the process ends.
     CreateMutexW(null(), 0, wide("Local\\TrayPulseToolkit").as_ptr());
     if GetLastError() == ERROR_ALREADY_EXISTS {
+      let tray = FindWindowW(wide(TRAY_CLASS).as_ptr(), null());
+      if !tray.is_null() && components::Config::read().0[..2] == [0, 0] {
+        PostMessageW(tray, components::MENU, 0, 0);
+      }
       return;
     }
     // After the one-copy check: a second start must not undo a running copy's.
@@ -1228,8 +1288,17 @@ fn main() {
     HAS_HOTKEY.set(RegisterHotKey(hwnd, TURN_OFF_HOTKEY, modifiers, u32::from(b'M')) != 0);
     load_cores();
     cpu_percent(); // first sample sets the baseline
-    add_icons(hwnd);
-    SetTimer(hwnd, TIMER_ID, REFRESH_MS, None);
+    SetPropW(hwnd, windows_sys::core::w!("TrayPulse.ComponentsV1"), hwnd);
+    resident::apply(hwnd);
+    SetPropW(hwnd, windows_sys::core::w!("TrayPulse.SettingsV1"), hwnd);
+    if !load_preferences(hwnd) {
+      notify(
+        hwnd,
+        "Shortcut unavailable",
+        "Change the global shortcut in Settings.",
+      )
+    }
+    resident::load_rules(hwnd);
 
     let mut msg: MSG = zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
