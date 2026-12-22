@@ -9,6 +9,7 @@ mod info;
 mod tools;
 pub use browser::{Browser, Row, LABELS, MODES};
 mod connections;
+mod history;
 mod sample;
 mod services;
 mod startup;
@@ -399,6 +400,7 @@ fn scale(n: i32, dpi: i32) -> i32 {
 
 // One request at a time keeps slow performance counters off the message loop.
 enum Reply {
+  History(Box<history::ResultSet>),
   Connections(connections::Snapshot),
   Startup(startup::Snapshot),
   Services(services::ResultSet),
@@ -406,6 +408,7 @@ enum Reply {
   Performance(performance::Frame),
 }
 enum Request {
+  History(Box<history::Request>),
   Connections(Option<connections::Job>),
   Startup(Option<Box<startup::Job>>),
   Services(Option<services::Job>, bool),
@@ -431,6 +434,7 @@ struct Window {
   services: Option<services::Page>,
   startup: Option<startup::Page>,
   connection: Option<connections::Page>,
+  timeline: Option<history::Page>,
   connection_target: Option<browser::Key>,
   service_target: Option<(u32, String)>,
   busy: bool,
@@ -494,7 +498,30 @@ impl Window {
       let mut services = None;
       let mut startup = None;
       let mut connection = None;
-      while let Ok(request) = requests.recv() {
+      let mut recorder: Option<history::Engine> = None;
+      loop {
+        let request = if let Some(e) = recorder.as_mut().filter(|e| e.active()) {
+          match requests.recv_timeout(e.wait()) {
+            Ok(r) => r,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+              e.poll(None);
+              continue;
+            }
+            Err(_) => break,
+          }
+        } else if let Ok(r) = requests.recv() {
+          r
+        } else {
+          break;
+        };
+        if !matches!(request, Request::History(_)) {
+          if let Some(e) = &mut recorder {
+            e.release_view();
+            if !e.active() {
+              recorder = None
+            }
+          }
+        }
         if !matches!(request, Request::Startup(_)) {
           startup = None;
         }
@@ -502,6 +529,16 @@ impl Window {
           connection = None;
         }
         let reply = match request {
+          Request::History(r) => {
+            monitor = None;
+            perf = None;
+            services = None;
+            Reply::History(Box::new(
+              recorder
+                .get_or_insert_with(history::Engine::new)
+                .request(*r),
+            ))
+          }
           Request::Connections(job) => {
             services = None;
             monitor = None;
@@ -541,16 +578,30 @@ impl Window {
           Request::Performance => {
             services = None;
             monitor = None;
-            Reply::Performance(perf.get_or_insert_with(performance::Sampler::new).read())
+            let sampler = if let Some(e) = recorder.as_mut().filter(|e| e.active()) {
+              &mut e.perf
+            } else {
+              &mut perf
+            };
+            Reply::Performance(sampler.get_or_insert_with(performance::Sampler::new).read())
           }
           Request::Read(mask, key) => {
             services = None;
             perf = None;
-            let monitor = monitor.get_or_insert_with(Monitor::new);
+            let (source, mask) = if let Some(e) = recorder.as_mut().filter(|e| e.active()) {
+              let mask = mask | e.mask();
+              (&mut e.monitor, mask)
+            } else {
+              (&mut monitor, mask)
+            };
+            let monitor = source.get_or_insert_with(Monitor::new);
             monitor.details(key);
             Reply::Processes(monitor.sample(mask))
           }
         };
+        if let Some(e) = &mut recorder {
+          e.poll(Some(&reply));
+        }
         if results.try_send(reply).is_err() {
           break;
         }
@@ -575,6 +626,7 @@ impl Window {
       services: None,
       startup: None,
       connection: None,
+      timeline: None,
       connection_target: None,
       service_target: None,
       busy: false,
@@ -591,7 +643,9 @@ impl Window {
     if !self.busy {
       self.busy = self
         .request
-        .try_send(if self.connection.is_some() {
+        .try_send(if let Some(p) = &mut self.timeline {
+          Request::History(Box::new(p.request()))
+        } else if self.connection.is_some() {
           Request::Connections(None)
         } else if let Some(p) = &self.startup {
           if p.next.is_some_and(|t| t > std::time::Instant::now()) {
@@ -645,7 +699,16 @@ impl Window {
       tool.lpszText = self.hints.last_mut().unwrap().as_mut_ptr();
       SendMessageW(self.tips, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
     };
-    if let Some(p) = &mut self.connection {
+    if self.timeline.is_some() {
+      add(
+        l.width - 42,
+        38,
+        32,
+        26,
+        "Recording, storage, events and keyboard controls",
+      );
+      add(l.width - 77, 38, 32, 26, "Go to selected process");
+    } else if let Some(p) = &mut self.connection {
       for (right, _, label) in connections::BUTTONS {
         add(l.width - right - 14, 38, 28, 25, label)
       }
@@ -755,6 +818,8 @@ impl Window {
           "Manage startup items"
         } else if name == "Connections" {
           "Inspect network connections and ports"
+        } else if name == "History" {
+          "Explore local recordings and process observations"
         } else {
           "Not available yet"
         },
@@ -766,6 +831,7 @@ impl Window {
       || self.services.is_some()
       || self.startup.is_some()
       || self.connection.is_some()
+      || self.timeline.is_some()
     {
       return;
     }
@@ -807,6 +873,15 @@ impl Window {
     if let Ok(reply) = self.reply.try_recv() {
       self.busy = false;
       let sample = match (reply, self.page.as_mut()) {
+        (Reply::History(result), _) if self.timeline.is_some() => {
+          let p = self.timeline.as_mut().unwrap();
+          p.refresh(*result);
+          if p.pending {
+            self.tick()
+          }
+          self.update(hwnd);
+          return;
+        }
         (Reply::Performance(frame), Some(page)) => {
           page.refresh(frame, self.layout);
           self.update(hwnd);
@@ -835,12 +910,16 @@ impl Window {
           return;
         }
         (Reply::Processes(sample), None)
-          if self.services.is_none() && self.startup.is_none() && self.connection.is_none() =>
+          if self.services.is_none()
+            && self.startup.is_none()
+            && self.connection.is_none()
+            && self.timeline.is_none() =>
         {
           sample
         }
         _ => {
           if (!self.view.browser.paused
+            || self.timeline.is_some()
             || self.connection_target.is_some()
             || self.connection.as_ref().is_some_and(|p| p.loading))
             && IsIconic(hwnd) == 0
@@ -863,7 +942,7 @@ impl Window {
         } else {
           MessageBoxW(
             hwnd,
-            w!("Connection owner exited or changed."),
+            w!("The selected process exited or changed."),
             w!("TrayPulse"),
             MB_OK,
           );
@@ -935,6 +1014,7 @@ impl Window {
         && self.services.is_none()
         && self.startup.is_none()
         && self.connection.is_none()
+        && self.timeline.is_none()
       {
         SW_SHOWNA
       } else {
@@ -962,7 +1042,7 @@ impl Window {
     );
     ShowWindow(
       self.bar,
-      if self.page.is_some() {
+      if self.page.is_some() || self.timeline.is_some() {
         SW_HIDE
       } else {
         SW_SHOWNA
@@ -979,10 +1059,12 @@ impl Window {
     let services = name == "Services";
     let startup = name == "Startup";
     let connection = name == "Connections";
+    let timeline = name == "History";
     if self.page.is_some() == performance
       && self.services.is_some() == services
       && self.startup.is_some() == startup
       && self.connection.is_some() == connection
+      && self.timeline.is_some() == timeline
     {
       return;
     }
@@ -996,10 +1078,13 @@ impl Window {
     self.services = services.then(services::Page::new);
     self.startup = startup.then(startup::Page::new);
     self.connection = connection.then(connections::Page::new);
+    self.timeline = timeline.then(history::Page::default);
     SetTimer(
       hwnd,
       1,
-      if connection {
+      if timeline {
+        1000
+      } else if connection {
         2000
       } else {
         tools::PACE[self.view.browser.interval]
@@ -1008,7 +1093,7 @@ impl Window {
     );
     self.drag = None;
     KillTimer(hwnd, 2);
-    let text = if performance || services || startup || connection {
+    let text = if performance || services || startup || connection || timeline {
       ""
     } else {
       &self.view.query
@@ -1016,7 +1101,7 @@ impl Window {
     SetWindowTextW(self.edit, info::wide(text).as_ptr());
     ShowWindow(self.edit, if text.is_empty() { SW_HIDE } else { SW_SHOWNA });
     self.resize(hwnd);
-    if !self.view.browser.paused || services || startup || connection {
+    if !self.view.browser.paused || services || startup || connection || timeline {
       self.tick();
     }
   }
@@ -1065,6 +1150,7 @@ impl Window {
       || self.services.is_some()
       || self.startup.is_some()
       || self.connection.is_some()
+      || self.timeline.is_some()
     {
       InvalidateRect(hwnd, null(), 0);
       return;
@@ -1231,7 +1317,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         SetTimer(
           hwnd,
           1,
-          if win.connection.is_some() {
+          if win.timeline.is_some() {
+            1000
+          } else if win.connection.is_some() {
             2000
           } else {
             tools::PACE[win.view.browser.interval]
@@ -1248,13 +1336,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         if win.busy {
           win.receive(hwnd);
         }
-        if !win.view.browser.paused {
+        if win.timeline.as_ref().map_or(!win.view.browser.paused, |p| {
+          p.pending || p.result.recording || p.result.watch.on
+        }) {
           win.tick();
         }
       }
       WM_DROPFILES => {
         win.switch_page(hwnd, "Processes");
         tools::drop_files(hwnd, wp, &win.view);
+      }
+      WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_CONTEXTMENU | WM_MOUSEWHEEL
+      | WM_MOUSEHWHEEL | WM_KEYDOWN
+        if win.timeline.is_some() =>
+      {
+        win.history_input(hwnd, msg, wp, lp)
       }
       WM_CONTEXTMENU if win.connection.is_some() => {
         let mut pt = POINT {
@@ -1516,6 +1612,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       FILTER => {
         let mut buf = vec![0u16; GetWindowTextLengthW(win.edit) as usize + 1];
         let len = GetWindowTextW(win.edit, buf.as_mut_ptr(), buf.len() as i32);
+        if let Some(p) = &mut win.timeline {
+          if p.prompt == 0 {
+            p.search = String::from_utf16_lossy(&buf[..len as usize]);
+            p.first = 0;
+            p.rebuild();
+            win.update(hwnd);
+          }
+          return 0;
+        }
         if let Some(p) = &mut win.connection {
           if p.editing.is_some() {
             return 0;
@@ -1576,12 +1681,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                   if win.page.is_some()
                     || win.services.is_some()
                     || win.startup.is_some()
-                    || win.connection.is_some() =>
+                    || win.connection.is_some()
+                    || win.timeline.is_some() =>
                 {
                   win.switch_page(hwnd, "Processes")
                 }
                 "Processes" => tools::menu(hwnd, win, 0),
-                "Performance" | "Services" | "Startup" | "Connections" => {
+                "Performance" | "Services" | "Startup" | "Connections" | "History" => {
                   win.switch_page(hwnd, name)
                 }
                 _ => {}
@@ -1590,6 +1696,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             left += width;
           }
+        }
+        if y >= 36 && win.timeline.is_some() {
+          win.history_input(hwnd, msg, wp, lp);
+          return 0;
         }
         if y >= 36 && win.connection.is_some() {
           win.connection_click(hwnd, x, y, false, false);
@@ -1859,7 +1969,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           dc,
           win.layout,
           &win.view,
-          win.page.as_ref(),
+          (win.page.as_ref(), win.timeline.as_ref()),
           win.services.as_ref(),
           (win.startup.as_ref(), win.connection.as_ref()),
         );
@@ -1934,6 +2044,22 @@ pub fn run_native() {
                 .filter(|w| w.connection.as_ref().is_some_and(|p| p.editing.is_some()))
               {
                 win.finish_note(hwnd, msg.wParam as u16 == VK_RETURN);
+                true
+              } else {
+                false
+              }
+            })
+          {
+            continue;
+          }
+          if matches!(msg.wParam as u16, VK_RETURN | VK_ESCAPE)
+            && APP.with(|a| {
+              let mut app = a.borrow_mut();
+              if let Some(win) = app
+                .as_mut()
+                .filter(|w| w.timeline.as_ref().is_some_and(|p| p.prompt != 0))
+              {
+                win.history_prompt(hwnd, msg.wParam as u16 == VK_RETURN);
                 true
               } else {
                 false

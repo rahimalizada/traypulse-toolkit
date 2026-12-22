@@ -41,7 +41,7 @@ Left-click remembers that choice and falls back to Win32 if GPUI is absent.
 Both windows share saved columns, focus lists, process data and actions.
 The default build, installers and Store package remain Win32-only.
 
-Both windows open on **Processes**. Win32 also has **Performance**, **Services**, **Startup** and **Connections** tabs.
+Both windows open on **Processes**. Win32 also has **Performance**, **Services**, **Startup**, **Connections** and **History** tabs.
 The other tabs are disabled. Click **Processes** to choose Apps, Tree, List or Users.
 The first three toolbar buttons switch directly between Apps, Tree and
 List. The fourth opens Columns. The three-dot button opens Tools.
@@ -176,6 +176,43 @@ Only established IPv4 TCP connections with a verified non-system owner
 are eligible. TrayPulse checks the endpoints and creation times again
 before asking Windows to disconnect. Ending the owning process is a
 separate confirmed action that can interrupt other work.
+
+## History (Win32)
+
+Recording starts off. In **History → •••**, choose **Start local recording**.
+The companion samples while open, including when minimized. Closing it stops
+recording. The tray app never records. Gaps remain visible after interruptions.
+
+- Click a metric to display it, use **+** for another lane or drag it onto
+  a chart to overlay it. **More readings** lists recorded device metrics.
+  Drag titles to reorder lanes and separators to resize them.
+- Open the duration menu for presets, custom local dates or recorded peaks
+  and gaps. Wheel over a chart to zoom. Drag the overview to pan.
+  Click a moment or drag a range, then choose **Zoom to selection**.
+  Arrow keys step through samples. End follows live and Escape clears.
+- **Moment** lists sampled instances. **Range** reports averages, peaks,
+  recorded duration and transfer totals. Search by name or PID. Click a
+  column to sort, use Shift+wheel for more columns and double-click to
+  inspect a still-running process. Right-click to copy or overlay its curve.
+- Right-click a process in **Processes** and choose **Watch process**.
+  One program can be watched independently of system recording, including
+  later launches from the same path. If Windows withholds the path, only
+  that instance is eligible. **Process observation** lets you inspect runs,
+  stop, resume or delete. Resume is explicit after restarting the companion.
+
+**Storage and recording** controls the folder, recording detail, precision,
+retention and quota. The default is `%LOCALAPPDATA%\TrayPulse Toolkit\History`.
+Folder changes leave previous files in place. Recordings contain process
+names, IDs and start times. Observations also store the executable path.
+Choose a private local folder.
+
+One-second samples are retained in memory for up to ten minutes, capped at
+6 MiB per stream. Five-second frames store averages, peaks and up to 20
+busy processes by default. Missing readings display a dash. A stopped or
+interrupted interval may have partial frames. Default retention is 30 days
+and 2 GiB, with minute compaction after seven days. Observations have a
+seven-day, 32 MiB sublimit. Retention evicts whole file segments. Queries
+limit chart resolution and report incomplete results after 2,048 instances.
 
 ## Keep monitor on
 

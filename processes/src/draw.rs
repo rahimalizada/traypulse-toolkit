@@ -4,6 +4,7 @@ mod charts;
 mod connection_table;
 mod service_table;
 mod startup_table;
+mod timeline;
 
 const METRICS: [(&str, u32); 5] = [
   ("CPU", 0x009de5),
@@ -871,11 +872,13 @@ impl Painter {
     out: HDC,
     l: Layout,
     v: &View,
-    page: Option<&performance::Page>,
+    (page, timeline): (Option<&performance::Page>, Option<&history::Page>),
     services: Option<&services::Page>,
     (startup, connection): (Option<&startup::Page>, Option<&connections::Page>),
   ) {
-    let empty = if let Some(p) = connection {
+    let empty = if let Some(p) = timeline {
+      p.search.is_empty() && p.prompt == 0
+    } else if let Some(p) = connection {
       p.query.is_empty() && p.editing.is_none()
     } else if let Some(p) = startup {
       p.query.is_empty()
@@ -924,7 +927,9 @@ impl Painter {
     self.text("\u{E721}", [center - 152, 6, 24, 26], 5, c.muted, DT_CENTER);
     if empty {
       self.text(
-        if connection.is_some() {
+        if timeline.is_some() {
+          "Search recorded processes"
+        } else if connection.is_some() {
           "Port, address or process, e.g. 8080"
         } else if startup.is_some() {
           "Search name, publisher or command"
@@ -965,7 +970,9 @@ impl Painter {
     let mut left = MARGIN;
     for (name, width) in tabs(l.width) {
       let selected = name
-        == if connection.is_some() {
+        == if timeline.is_some() {
+          "History"
+        } else if connection.is_some() {
           "Connections"
         } else if startup.is_some() {
           "Startup"
@@ -987,6 +994,10 @@ impl Painter {
         self.tile([left + width / 2 - 7, 60, 14, 3], 3, 0x1584ee, 0x1584ee);
       }
       left += width;
+    }
+    if let Some(p) = timeline {
+      self.timeline(out, l, v, p);
+      return;
     }
     if let Some(p) = connection {
       self.connection_table(out, l, v, p);

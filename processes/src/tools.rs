@@ -98,7 +98,7 @@ fn confirm(hwnd: HWND, s: &str) -> bool {
     ) == IDYES
   }
 }
-unsafe fn add(m: HMENU, id: usize, s: &str, checked: bool) {
+pub(super) unsafe fn add(m: HMENU, id: usize, s: &str, checked: bool) {
   AppendMenuW(
     m,
     if checked { MF_CHECKED } else { MF_STRING },
@@ -106,7 +106,7 @@ unsafe fn add(m: HMENU, id: usize, s: &str, checked: bool) {
     wide(&s.replace('&', "&&")).as_ptr(),
   );
 }
-unsafe fn sub(m: HMENU, s: &str) -> HMENU {
+pub(super) unsafe fn sub(m: HMENU, s: &str) -> HMENU {
   let child = CreatePopupMenu();
   AppendMenuW(m, MF_POPUP, child as usize, wide(s).as_ptr());
   child
@@ -197,6 +197,7 @@ unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
         b.focus.contains(&p.name.to_ascii_lowercase()),
       );
       add(m, 20, "Copy selected rows\tCtrl+C", false);
+      add(m, 950, "Watch process…", false);
       let copy = sub(m, "Copy field");
       for id in [0, 1, 79, 47, 49, 50, 57, 58, 59, 60] {
         add(copy, 300 + id, LABELS[id], false);
@@ -438,6 +439,37 @@ pub(super) fn jump(v: &mut View, key: browser::Key) {
 }
 
 pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
+  if id == 950 {
+    if let Some(p) = win.view.selection() {
+      let watch = history::Watch {
+        path: p.image.to_string(),
+        name: p.name.clone(),
+        key: p.key(),
+        on: true,
+      };
+      if confirm(
+        hwnd,
+        &format!(
+          "Record {} in local History?\n{}",
+          p.name,
+          if watch.path.is_empty() {
+            "Only this instance can be observed."
+          } else {
+            "Includes future instances from the same path while recording."
+          }
+        ),
+      ) {
+        win.switch_page(hwnd, "History");
+        if let Some(page) = &mut win.timeline {
+          page.q.watch = true;
+          page.action = Some(history::Action::Watch(watch));
+          page.pending = true;
+          win.tick();
+        }
+      }
+    }
+    return;
+  }
   let visible = win.layout.widths.iter().filter(|&&w| w > 0).count();
   apply(hwnd, &mut win.view, id, visible, &win.paint);
   match id {

@@ -74,7 +74,7 @@ impl Reading {
 
 pub struct Frame {
   at: Instant,
-  devices: Vec<Reading>,
+  pub(super) devices: Vec<Reading>,
 }
 pub struct Sampler {
   query: isize,
