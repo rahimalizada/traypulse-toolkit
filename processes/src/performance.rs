@@ -95,11 +95,18 @@ impl Drop for Sampler {
 type Values = BTreeMap<String, f64>;
 impl Sampler {
   pub fn new() -> Self {
+    Self::with_metrics(0)
+  }
+  pub(super) fn with_metrics(mask: u16) -> Self {
     let mut s = Self {
       query: 0,
       counters: HashMap::new(),
       buf: vec![],
-      hardware: hardware::Hardware::new(),
+      hardware: if mask == 0 {
+        hardware::Hardware::new()
+      } else {
+        Default::default()
+      },
       previous: vec![],
     };
     unsafe {
@@ -149,6 +156,20 @@ impl Sampler {
           ),
         ] {
           for field in fields {
+            if mask != 0 {
+              let metric = match (object, *field) {
+                ("GPU Engine(*)", _) => 2,
+                ("PhysicalDisk(*)", "% Idle Time") => 3,
+                ("Processor Information(*)", "Processor Frequency") => 5,
+                ("PhysicalDisk(*)", "Disk Read Bytes/sec") => 6,
+                ("PhysicalDisk(*)", "Disk Write Bytes/sec") => 7,
+                ("GPU Adapter Memory(*)", "Dedicated Usage") => 10,
+                _ => continue,
+              };
+              if mask & (1 << metric) == 0 {
+                continue;
+              }
+            }
             let path = format!("\\{object}\\{field}");
             let mut h = 0;
             if PdhAddEnglishCounterW(s.query, info::wide(&path).as_ptr(), 0, &mut h) == 0 {
@@ -336,7 +357,7 @@ impl Sampler {
     }
     d
   }
-  fn disks(&mut self, physical: bool, devices: &mut Vec<Reading>) {
+  fn disks(&mut self, physical: bool, details: bool, devices: &mut Vec<Reading>) {
     let (read, write, latency) = if physical {
       (
         "Disk Read Bytes/sec",
@@ -390,7 +411,9 @@ impl Sampler {
           .next()
           .and_then(|v| v.parse::<u32>().ok())
         {
-          d.details.extend(self.hardware.disk(index));
+          if details {
+            d.details.extend(self.hardware.disk(index));
+          }
         }
       } else {
         d.add("Free", get(&idle).map(|v| v * 1048576.), "bytes");
@@ -476,6 +499,32 @@ impl Sampler {
       devices.push(d);
     }
   }
+  pub(super) fn compact(&mut self, mask: u16) -> Frame {
+    if self.query != 0 {
+      unsafe {
+        PdhCollectQueryData(self.query);
+      }
+    }
+    let at = Instant::now();
+    let mut devices = Vec::new();
+    let has = |i: u16| mask & (1 << i) != 0;
+    if has(5) {
+      devices.push(self.cpu())
+    }
+    if has(3) || has(6) || has(7) {
+      self.disks(true, false, &mut devices)
+    }
+    if has(8) || has(9) {
+      self.hardware.network(at, &mut devices)
+    }
+    if has(2) || has(10) {
+      self.graphics(&mut devices)
+    }
+    if has(4) || has(11) {
+      self.hardware.battery(&mut devices)
+    }
+    Frame { at, devices }
+  }
   pub fn read(&mut self) -> Frame {
     if self.query != 0 {
       unsafe {
@@ -484,11 +533,11 @@ impl Sampler {
     }
     let at = Instant::now();
     let mut devices = vec![self.cpu(), self.memory()];
-    self.disks(true, &mut devices);
+    self.disks(true, true, &mut devices);
     self.hardware.network(at, &mut devices);
     self.graphics(&mut devices);
     self.hardware.battery(&mut devices);
-    self.disks(false, &mut devices);
+    self.disks(false, true, &mut devices);
     Frame { at, devices }
   }
 }

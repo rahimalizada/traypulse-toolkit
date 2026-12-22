@@ -1,6 +1,7 @@
 //! Paint one band at a time so the back buffer stays small on tall displays.
 use super::*;
 mod charts;
+mod components_view;
 mod connection_table;
 mod service_table;
 mod startup_table;
@@ -872,11 +873,17 @@ impl Painter {
     out: HDC,
     l: Layout,
     v: &View,
-    (page, timeline): (Option<&performance::Page>, Option<&history::Page>),
+    (page, timeline, settings): (
+      Option<&performance::Page>,
+      Option<&history::Page>,
+      Option<&components::Page>,
+    ),
     services: Option<&services::Page>,
     (startup, connection): (Option<&startup::Page>, Option<&connections::Page>),
   ) {
-    let empty = if let Some(p) = timeline {
+    let empty = if let Some(p) = settings {
+      p.query.is_empty()
+    } else if let Some(p) = timeline {
       p.search.is_empty() && p.prompt == 0
     } else if let Some(p) = connection {
       p.query.is_empty() && p.editing.is_none()
@@ -927,7 +934,9 @@ impl Painter {
     self.text("\u{E721}", [center - 152, 6, 24, 26], 5, c.muted, DT_CENTER);
     if empty {
       self.text(
-        if timeline.is_some() {
+        if settings.is_some() {
+          "Search this section"
+        } else if timeline.is_some() {
           "Search recorded processes"
         } else if connection.is_some() {
           "Port, address or process, e.g. 8080"
@@ -970,7 +979,9 @@ impl Painter {
     let mut left = MARGIN;
     for (name, width) in tabs(l.width) {
       let selected = name
-        == if timeline.is_some() {
+        == if settings.is_some() {
+          "Components"
+        } else if timeline.is_some() {
           "History"
         } else if connection.is_some() {
           "Connections"
@@ -994,6 +1005,10 @@ impl Painter {
         self.tile([left + width / 2 - 7, 60, 14, 3], 3, 0x1584ee, 0x1584ee);
       }
       left += width;
+    }
+    if let Some(p) = settings {
+      self.components_view(out, l, v, p);
+      return;
     }
     if let Some(p) = timeline {
       self.timeline(out, l, v, p);

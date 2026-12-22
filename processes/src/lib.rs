@@ -8,11 +8,15 @@ mod draw;
 mod info;
 mod tools;
 pub use browser::{Browser, Row, LABELS, MODES};
+mod components;
+#[path = "../../src/components.rs"]
+mod config;
 mod connections;
 mod history;
 mod sample;
 mod services;
 mod startup;
+mod widgets;
 
 pub use sample::{Monitor, Process, Sample};
 use std::{
@@ -434,6 +438,7 @@ struct Window {
   services: Option<services::Page>,
   startup: Option<startup::Page>,
   connection: Option<connections::Page>,
+  components: Option<components::Page>,
   timeline: Option<history::Page>,
   connection_target: Option<browser::Key>,
   service_target: Option<(u32, String)>,
@@ -626,6 +631,7 @@ impl Window {
       services: None,
       startup: None,
       connection: None,
+      components: None,
       timeline: None,
       connection_target: None,
       service_target: None,
@@ -640,6 +646,9 @@ impl Window {
   }
 
   fn tick(&mut self) {
+    if self.components.as_ref().is_some_and(|p| p.section != 3) {
+      return;
+    }
     if !self.busy {
       self.busy = self
         .request
@@ -654,7 +663,7 @@ impl Window {
           Request::Startup(None)
         } else if let Some(p) = &mut self.services {
           Request::Services(None, std::mem::take(&mut p.force))
-        } else if self.page.is_some() {
+        } else if self.page.is_some() || self.components.is_some() {
           Request::Performance
         } else {
           Request::Read(
@@ -699,7 +708,15 @@ impl Window {
       tool.lpszText = self.hints.last_mut().unwrap().as_mut_ptr();
       SendMessageW(self.tips, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
     };
-    if self.timeline.is_some() {
+    if self.components.is_some() {
+      add(
+        10,
+        81,
+        190,
+        210,
+        "Use left and right arrow keys to switch sections",
+      );
+    } else if self.timeline.is_some() {
       add(
         l.width - 42,
         38,
@@ -818,6 +835,8 @@ impl Window {
           "Manage startup items"
         } else if name == "Connections" {
           "Inspect network connections and ports"
+        } else if name == "Components" {
+          "Tray, monitors and warnings"
         } else if name == "History" {
           "Explore local recordings and process observations"
         } else {
@@ -831,6 +850,7 @@ impl Window {
       || self.services.is_some()
       || self.startup.is_some()
       || self.connection.is_some()
+      || self.components.is_some()
       || self.timeline.is_some()
     {
       return;
@@ -882,6 +902,11 @@ impl Window {
           self.update(hwnd);
           return;
         }
+        (Reply::Performance(frame), None) if self.components.is_some() => {
+          self.components.as_mut().unwrap().data = components::readings(&frame);
+          self.update(hwnd);
+          return;
+        }
         (Reply::Performance(frame), Some(page)) => {
           page.refresh(frame, self.layout);
           self.update(hwnd);
@@ -913,12 +938,14 @@ impl Window {
           if self.services.is_none()
             && self.startup.is_none()
             && self.connection.is_none()
+            && self.components.is_none()
             && self.timeline.is_none() =>
         {
           sample
         }
         _ => {
           if (!self.view.browser.paused
+            || self.components.is_some()
             || self.timeline.is_some()
             || self.connection_target.is_some()
             || self.connection.as_ref().is_some_and(|p| p.loading))
@@ -1014,6 +1041,7 @@ impl Window {
         && self.services.is_none()
         && self.startup.is_none()
         && self.connection.is_none()
+        && self.components.is_none()
         && self.timeline.is_none()
       {
         SW_SHOWNA
@@ -1042,7 +1070,7 @@ impl Window {
     );
     ShowWindow(
       self.bar,
-      if self.page.is_some() || self.timeline.is_some() {
+      if self.page.is_some() || self.components.is_some() || self.timeline.is_some() {
         SW_HIDE
       } else {
         SW_SHOWNA
@@ -1054,16 +1082,33 @@ impl Window {
     self.update(hwnd);
   }
 
+  unsafe fn component_section(&mut self, hwnd: HWND, section: usize) {
+    if let Some(p) = &mut self.components {
+      if p.section != section {
+        p.section = section;
+        p.rebuild();
+        p.status = "";
+        if section == 3 {
+          self.tick()
+        } else {
+          let _ = self.request.try_send(Request::Pause);
+        }
+      }
+      self.update(hwnd)
+    }
+  }
   unsafe fn switch_page(&mut self, hwnd: HWND, name: &str) {
     let performance = name == "Performance";
     let services = name == "Services";
     let startup = name == "Startup";
     let connection = name == "Connections";
+    let components = name == "Components";
     let timeline = name == "History";
     if self.page.is_some() == performance
       && self.services.is_some() == services
       && self.startup.is_some() == startup
       && self.connection.is_some() == connection
+      && self.components.is_some() == components
       && self.timeline.is_some() == timeline
     {
       return;
@@ -1078,11 +1123,15 @@ impl Window {
     self.services = services.then(services::Page::new);
     self.startup = startup.then(startup::Page::new);
     self.connection = connection.then(connections::Page::new);
+    self.components = components.then(components::Page::new);
+    if components {
+      let _ = self.request.try_send(Request::Pause);
+    }
     self.timeline = timeline.then(history::Page::default);
     SetTimer(
       hwnd,
       1,
-      if timeline {
+      if timeline || components {
         1000
       } else if connection {
         2000
@@ -1093,7 +1142,7 @@ impl Window {
     );
     self.drag = None;
     KillTimer(hwnd, 2);
-    let text = if performance || services || startup || connection || timeline {
+    let text = if performance || services || startup || connection || timeline || components {
       ""
     } else {
       &self.view.query
@@ -1101,7 +1150,7 @@ impl Window {
     SetWindowTextW(self.edit, info::wide(text).as_ptr());
     ShowWindow(self.edit, if text.is_empty() { SW_HIDE } else { SW_SHOWNA });
     self.resize(hwnd);
-    if !self.view.browser.paused || services || startup || connection || timeline {
+    if !self.view.browser.paused || services || startup || connection || timeline || components {
       self.tick();
     }
   }
@@ -1150,6 +1199,7 @@ impl Window {
       || self.services.is_some()
       || self.startup.is_some()
       || self.connection.is_some()
+      || self.components.is_some()
       || self.timeline.is_some()
     {
       InvalidateRect(hwnd, null(), 0);
@@ -1294,9 +1344,25 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     WM_LBUTTONDOWN => {
       SetFocus(hwnd);
     }
-    WM_LBUTTONDBLCLK | WM_MOUSEMOVE | OWNER | WM_LBUTTONUP | WM_MOUSEHWHEEL | WM_CONTEXTMENU
-    | WM_DROPFILES | WM_SIZE | WM_TIMER | READY | WM_APP | FILTER | WM_PAINT | WM_VSCROLL
-    | WM_MOUSEWHEEL | WM_KEYDOWN | WM_SETTINGCHANGE | WM_CTLCOLOREDIT => {}
+    WM_LBUTTONDBLCLK
+    | WM_MOUSEMOVE
+    | OWNER
+    | WM_LBUTTONUP
+    | WM_MOUSEHWHEEL
+    | WM_CONTEXTMENU
+    | config::SETTINGS
+    | WM_DROPFILES
+    | WM_SIZE
+    | WM_TIMER
+    | READY
+    | WM_APP
+    | FILTER
+    | WM_PAINT
+    | WM_VSCROLL
+    | WM_MOUSEWHEEL
+    | WM_KEYDOWN
+    | WM_SETTINGCHANGE
+    | WM_CTLCOLOREDIT => {}
     _ => return DefWindowProcW(hwnd, msg, wp, lp),
   }
   APP.with(|app| {
@@ -1308,6 +1374,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     };
     let logical = |x: i32| x * 96 / win.dpi;
     match msg {
+      config::SETTINGS => win.switch_page(hwnd, "Components"),
       WM_SIZE if wp == SIZE_MINIMIZED as usize => {
         KillTimer(hwnd, 1);
         let _ = win.request.try_send(Request::Pause);
@@ -1317,7 +1384,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         SetTimer(
           hwnd,
           1,
-          if win.timeline.is_some() {
+          if win.timeline.is_some() || win.components.is_some() {
             1000
           } else if win.connection.is_some() {
             2000
@@ -1336,15 +1403,48 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         if win.busy {
           win.receive(hwnd);
         }
-        if win.timeline.as_ref().map_or(!win.view.browser.paused, |p| {
-          p.pending || p.result.recording || p.result.watch.on
-        }) {
+        if win.components.is_some()
+          || win.timeline.as_ref().map_or(!win.view.browser.paused, |p| {
+            p.pending || p.result.recording || p.result.watch.on
+          })
+        {
           win.tick();
         }
       }
       WM_DROPFILES => {
         win.switch_page(hwnd, "Processes");
         tools::drop_files(hwnd, wp, &win.view);
+      }
+      WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_CONTEXTMENU | WM_MOUSEWHEEL
+      | WM_MOUSEHWHEEL | WM_KEYDOWN
+        if win.components.is_some() =>
+      {
+        let p = win.components.as_mut().unwrap();
+        let l = win.layout;
+        let mut section = p.section;
+        if msg == WM_MOUSEWHEEL {
+          let delta = if (wp >> 16) as i16 > 0 { -3 } else { 3 };
+          p.first = p
+            .first
+            .saturating_add_signed(delta)
+            .min(p.rows.len().saturating_sub(components::Page::slots(l)));
+          p.focus = p.first
+        } else if msg == WM_KEYDOWN {
+          match wp as u16 {
+            VK_LEFT => section = section.saturating_sub(1),
+            VK_RIGHT => section = (section + 1).min(4),
+            VK_UP => p.scroll(l, -1),
+            VK_DOWN => p.scroll(l, 1),
+            VK_NEXT => p.scroll(l, components::Page::slots(l) as isize),
+            VK_PRIOR => p.scroll(l, -(components::Page::slots(l) as isize)),
+            VK_SPACE | VK_RETURN => p.change(hwnd),
+            VK_ESCAPE => win.switch_page(hwnd, "Processes"),
+            _ => return 0,
+          }
+        } else {
+          return 0;
+        }
+        win.component_section(hwnd, section);
       }
       WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_CONTEXTMENU | WM_MOUSEWHEEL
       | WM_MOUSEHWHEEL | WM_KEYDOWN
@@ -1612,6 +1712,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       FILTER => {
         let mut buf = vec![0u16; GetWindowTextLengthW(win.edit) as usize + 1];
         let len = GetWindowTextW(win.edit, buf.as_mut_ptr(), buf.len() as i32);
+        if let Some(p) = &mut win.components {
+          p.query = String::from_utf16_lossy(&buf[..len as usize]);
+          p.rebuild();
+          win.update(hwnd);
+          return 0;
+        }
         if let Some(p) = &mut win.timeline {
           if p.prompt == 0 {
             p.search = String::from_utf16_lossy(&buf[..len as usize]);
@@ -1682,20 +1788,35 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     || win.services.is_some()
                     || win.startup.is_some()
                     || win.connection.is_some()
+                    || win.components.is_some()
                     || win.timeline.is_some() =>
                 {
                   win.switch_page(hwnd, "Processes")
                 }
                 "Processes" => tools::menu(hwnd, win, 0),
-                "Performance" | "Services" | "Startup" | "Connections" | "History" => {
-                  win.switch_page(hwnd, name)
-                }
+                "Performance" | "Services" | "Startup" | "Connections" | "History"
+                | "Components" => win.switch_page(hwnd, name),
                 _ => {}
               }
               return 0;
             }
             left += width;
           }
+        }
+        if y >= 36 && win.components.is_some() {
+          let p = win.components.as_mut().unwrap();
+          let mut section = p.section;
+          if x < 201 && (81..291).contains(&y) {
+            section = ((y - 81) / 42) as usize
+          } else if x >= 210 && y >= 130 {
+            let index = ((y - 130) / 54) as usize;
+            if index < components::Page::slots(win.layout) && index + p.first < p.rows.len() {
+              p.focus = index + p.first;
+              p.change(hwnd)
+            }
+          }
+          win.component_section(hwnd, section);
+          return 0;
         }
         if y >= 36 && win.timeline.is_some() {
           win.history_input(hwnd, msg, wp, lp);
@@ -1969,7 +2090,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           dc,
           win.layout,
           &win.view,
-          (win.page.as_ref(), win.timeline.as_ref()),
+          (
+            win.page.as_ref(),
+            win.timeline.as_ref(),
+            win.components.as_ref(),
+          ),
           win.services.as_ref(),
           (win.startup.as_ref(), win.connection.as_ref()),
         );
@@ -1987,6 +2112,11 @@ unsafe fn focus_search(edit: HWND) {
 }
 pub fn run_native() {
   unsafe {
+    let mode = std::env::args().nth(1);
+    if matches!(mode.as_deref(), Some("--panel" | "--hover" | "--monitors")) {
+      widgets::run(mode.as_deref().unwrap());
+      return;
+    }
     let Some(_instance) = launch::start(false) else {
       return;
     };
@@ -2032,6 +2162,9 @@ pub fn run_native() {
         SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
       );
       ShowWindow(hwnd, SW_SHOW);
+      if mode.as_deref() == Some("--components") {
+        PostMessageW(hwnd, config::SETTINGS, 0, 0);
+      }
       let edit = GetDlgItem(hwnd, 1);
       let mut msg: MSG = zeroed();
       while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -2069,6 +2202,11 @@ pub fn run_native() {
             continue;
           }
           match msg.wParam as u16 {
+            VK_7 if GetKeyState(VK_CONTROL as i32) < 0 => {
+              SetFocus(hwnd);
+              PostMessageW(hwnd, config::SETTINGS, 0, 0);
+              continue;
+            }
             VK_F if GetKeyState(VK_CONTROL as i32) < 0 => {
               focus_search(edit);
               SendMessageW(edit, EM_SETSEL, 0, -1);

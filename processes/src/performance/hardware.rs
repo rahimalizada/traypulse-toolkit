@@ -7,6 +7,7 @@ use windows_sys::Win32::{
   System::{Ioctl::*, Power::*, IO::DeviceIoControl},
 };
 
+#[derive(Default)]
 pub(super) struct Hardware {
   pub cpu: String,
   pub adapters: HashMap<String, (String, String)>,

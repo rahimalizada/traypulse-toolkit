@@ -41,7 +41,7 @@ Left-click remembers that choice and falls back to Win32 if GPUI is absent.
 Both windows share saved columns, focus lists, process data and actions.
 The default build, installers and Store package remain Win32-only.
 
-Both windows open on **Processes**. Win32 also has **Performance**, **Services**, **Startup**, **Connections** and **History** tabs.
+Both windows open on **Processes**. Win32 also has **Performance**, **Services**, **Startup**, **Connections**, **History** and **Components** tabs.
 The other tabs are disabled. Click **Processes** to choose Apps, Tree, List or Users.
 The first three toolbar buttons switch directly between Apps, Tree and
 List. The fourth opens Columns. The three-dot button opens Tools.
@@ -213,6 +213,33 @@ interrupted interval may have partial frames. Default retention is 30 days
 and 2 GiB, with minute compaction after seven days. Observations have a
 seven-day, 32 MiB sublimit. Retention evicts whole file segments. Queries
 limit chart resolution and report incomplete results after 2,048 instances.
+
+## Components (Win32)
+
+Press **Ctrl+7** or launch `traypulse-processes.exe --components`. Use Left and
+Right to switch sections, Up and Down to select a setting, and Enter to change
+it. Ctrl+F searches the current section. Changes save per Windows user and
+apply to the matching tray executable. Restart an older tray with the new
+executable to pick them up.
+
+- **Tray** controls CPU and memory icon visibility, style, hover card,
+  right-click behavior and the optional quick panel shortcut. Launch the tray
+  again to open its menu if both icons are hidden.
+- **Quick panel** shows CPU, memory, GPU and network charts and the three busiest executable
+  names by CPU. Use Tab, Enter and Escape. The classic tray menu still has the
+  core filters and monitor power controls.
+- **Desktop monitor** and **Taskbar monitor** start off. The latter floats just
+  inside the display's work area so Windows keeps its taskbar buttons. A missing
+  display falls back to primary. Drag an unlocked desktop monitor to move it
+  for this session. Click to open the panel or right-click for controls.
+  Disable click-through in Components to interact with the monitor again.
+- **Thresholds** shows available readings and lets you select high and critical
+  limits, a hold time, and individual or global resets. A dash means no reading.
+  Warning colors apply to displayed values. They do not start recording.
+
+The panel and monitors share one on-demand Win32 companion. Closing the panel
+releases its process snapshots. The companion exits when no cards or monitors
+remain open, or when the tray exits.
 
 ## Keep monitor on
 
