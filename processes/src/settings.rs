@@ -343,56 +343,36 @@ unsafe fn alert(hwnd: HWND, text: &str) {
     MB_OK | MB_ICONINFORMATION,
   );
 }
-const RUN: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const ENTRY: *const u16 = w!("TrayPulse Toolkit");
-/// Whether the tray starts at sign-in.
-pub unsafe fn auto() -> bool {
-  RegGetValueW(
-    HKEY_CURRENT_USER,
-    RUN,
-    ENTRY,
-    RRF_RT_REG_SZ,
-    null_mut(),
-    null_mut(),
-    null_mut(),
-  ) == 0
+/// Whether this copy's tray starts at sign-in.
+pub fn auto() -> bool {
+  tray_exe().is_some_and(|exe| startup::starts(&exe))
+}
+fn tray_exe() -> Option<std::path::PathBuf> {
+  let path = std::env::current_exe().ok()?;
+  Some(path.with_file_name("traypulse-toolkit.exe"))
 }
 pub unsafe fn set_auto(hwnd: HWND) {
-  let Ok(path) = std::env::current_exe() else {
+  let Some(exe) = tray_exe() else {
     return;
   };
-  let exe = path.with_file_name("traypulse-toolkit.exe");
-  let cmd = info::wide(&format!("\"{}\"", exe.display()));
-  let code = if auto() {
-    if !confirm(
-      hwnd,
-      "Stop launching TrayPulse Toolkit at sign-in for this account?",
-    ) {
-      return;
-    }
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, ENTRY)
+  let on = !startup::starts(&exe);
+  if on && !exe.is_file() {
+    alert(hwnd, "The matching tray executable is missing.");
+    return;
+  }
+  let question = if on {
+    "Start the TrayPulse tray icons at sign-in for this Windows account?"
   } else {
-    if !exe.is_file() {
-      alert(hwnd, "The matching tray executable is missing.");
-      return;
-    }
-    if !confirm(
-      hwnd,
-      "Start the TrayPulse tray icons at sign-in for this Windows account?",
-    ) {
-      return;
-    }
-    RegSetKeyValueW(
-      HKEY_CURRENT_USER,
-      RUN,
-      ENTRY,
-      REG_SZ,
-      cmd.as_ptr().cast(),
-      (cmd.len() * 2) as u32,
-    )
+    "Stop launching TrayPulse Toolkit at sign-in for this account?"
   };
-  if code != 0 {
-    alert(hwnd, "Windows could not change sign-in preferences.")
+  if !confirm(hwnd, question) {
+    return;
+  }
+  if let Err(reason) = startup::set_starts(&exe, on) {
+    alert(
+      hwnd,
+      &format!("Windows could not change sign-in preferences. {reason}"),
+    )
   }
 }
 pub fn title(k: usize) -> &'static str {

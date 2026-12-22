@@ -148,6 +148,8 @@ pub struct Page {
   pub focus: usize,
   /// Shows the welcome page instead.
   pub welcome: bool,
+  /// Whether the tray starts at sign-in, read once for the welcome page.
+  pub startup: bool,
   pub status: &'static str,
 }
 
@@ -156,6 +158,7 @@ impl Page {
     Self {
       focus: CHOICES.len(),
       welcome: true,
+      startup: settings::auto(),
       ..Default::default()
     }
   }
@@ -224,7 +227,10 @@ impl Window {
           self.dpi = 0;
           self.resize(hwnd);
         }
-        Some(&settings::AUTO) => settings::set_auto(hwnd),
+        Some(&settings::AUTO) => {
+          settings::set_auto(hwnd);
+          p.startup = settings::auto()
+        }
         Some(_) => settings::set(HIDE, 1 - settings::pref(HIDE) as u8),
         None => self.switch_page(hwnd, "Processes"),
       }

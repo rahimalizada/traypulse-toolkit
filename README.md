@@ -516,12 +516,10 @@ publishes them on GitHub ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Start with Windows
 
-The installer does this for you. For a portable copy, put a shortcut to
-`traypulse-toolkit.exe` in your Startup folder. Open it with:
-
-```powershell
-explorer shell:startup
-```
+The installer and the Store version do this for you. To change it, use
+**Settings → Startup and tray → Start with Windows** in the TrayPulse window, or
+Task Manager → Startup apps. Both change the same entry. For a portable copy,
+the switch adds one.
 
 ## Behaviour notes
 
