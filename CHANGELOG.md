@@ -5,6 +5,13 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.13.1](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.13.0...v0.13.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **app:** make Start with Windows show and change how this copy really starts ([#30](https://github.com/rahimalizada/traypulse-toolkit/issues/30)) ([e77bdaa](https://github.com/rahimalizada/traypulse-toolkit/commit/e77bdaacd18a2a9f0361e377e50d1533950883f4bac42598beabc92bd074f542))
+
 ## [0.13.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.12.0...v0.13.0) (2026-12-22)
 
 
