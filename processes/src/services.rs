@@ -5,8 +5,8 @@ use windows_sys::Win32::System::Services::*;
 mod scm;
 pub use scm::Reader;
 
-pub const LIST: i32 = STRIP + 31;
-pub const SUMMARY: i32 = 26;
+pub const LIST: i32 = STRIP + 42;
+pub const SUMMARY: i32 = 29;
 pub const COLUMNS: [&str; 6] = [
   "Service",
   "Name",
@@ -16,11 +16,11 @@ pub const COLUMNS: [&str; 6] = [
   "Description",
 ];
 pub const BUTTONS: [(i32, &str, &str); 5] = [
-  (165, "\u{e768}", "Start"),
-  (134, "\u{e71a}", "Stop"),
-  (103, "\u{e72c}", "Restart"),
-  (56, "\u{e81d}", "Go to process"),
-  (25, "\u{e712}", "More service actions"),
+  (206, "\u{e768}", "Start"),
+  (166, "\u{e71a}", "Stop"),
+  (126, "\u{e72c}", "Restart"),
+  (69, "\u{e81d}", "Go to process"),
+  (29, "\u{e712}", "More service actions"),
 ];
 pub const STARTS: [(u32, bool, &str); 4] = [
   (SERVICE_AUTO_START, false, "Automatic"),
@@ -582,20 +582,6 @@ impl Page {
 }
 
 impl Window {
-  pub(super) unsafe fn service_bar(&mut self) {
-    let p = self.services.as_mut().unwrap();
-    let slots = Page::slots(self.layout);
-    p.first = p.first.min(p.visible.len().saturating_sub(slots));
-    let si = SCROLLINFO {
-      cbSize: size_of::<SCROLLINFO>() as u32,
-      fMask: SIF_PAGE | SIF_RANGE | SIF_POS | SIF_DISABLENOSCROLL,
-      nMax: p.visible.len().saturating_sub(1) as i32,
-      nPage: slots as u32,
-      nPos: p.first as i32,
-      ..zeroed()
-    };
-    SendMessageW(self.bar, SBM_SETSCROLLINFO, 1, &si as *const _ as isize);
-  }
   pub(super) unsafe fn service_action(&mut self, hwnd: HWND, mut id: usize) {
     let page = self.services.as_mut().unwrap();
     if id == 5 {
@@ -713,10 +699,10 @@ impl Window {
     let page = self.services.as_mut().unwrap();
     let edges = page.edges(l);
     let mut id = 0;
-    if (36..STRIP).contains(&y) {
+    if (TITLE_BAR..STRIP).contains(&y) {
       id = BUTTONS
         .iter()
-        .position(|(r, _, _)| (x - l.width + r).abs() <= 14)
+        .position(|(r, _, _)| (x - l.width + r).abs() <= 16)
         .map_or(0, |i| i + 1);
     } else if (STRIP..LIST).contains(&y) {
       if right {
@@ -729,7 +715,7 @@ impl Window {
           page.drag = Some((i - 1, x, edges[i] - edges[i - 1]));
           SetCapture(hwnd);
         }
-      } else if (edges[4] - 26..edges[4]).contains(&x) {
+      } else if (edges[4] - 28..edges[4]).contains(&x) {
         id = page.menu(hwnd, 1);
       } else if let Some(i) = (0..6).find(|&i| x >= edges[i] && x < edges[i + 1]) {
         page.desc = page.sort == i && !page.desc;
@@ -752,9 +738,6 @@ impl Window {
       }
     } else if y >= l.height - FOOT - SUMMARY && y < l.height - FOOT && page.filter != 0 {
       id = 20;
-    } else if y >= l.height - FOOT && l.width - x < 200 {
-      self.perf_action(hwnd, 6);
-      return;
     }
     self.update(hwnd);
     if id != 0 {
@@ -772,15 +755,6 @@ impl Window {
       SB_LINEDOWN => p.first + 1,
       SB_PAGEUP => p.first.saturating_sub(slots),
       SB_PAGEDOWN => p.first + slots,
-      SB_THUMBPOSITION | SB_THUMBTRACK => {
-        let mut info = SCROLLINFO {
-          cbSize: size_of::<SCROLLINFO>() as u32,
-          fMask: SIF_TRACKPOS,
-          ..zeroed()
-        };
-        SendMessageW(self.bar, SBM_GETSCROLLINFO, 0, &mut info as *mut _ as isize);
-        info.nTrackPos.max(0) as usize
-      }
       _ => p.first.saturating_add_signed(delta),
     };
     self.update(hwnd);

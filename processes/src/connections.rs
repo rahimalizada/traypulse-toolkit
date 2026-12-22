@@ -23,11 +23,11 @@ pub const COLUMNS: [&str; 8] = [
 const PROTOCOLS: [&str; 5] = ["All", "TCP", "TCPv6", "UDP", "UDPv6"];
 const STATES: [&str; 3] = ["All", "Listening", "Connected"];
 pub const BUTTONS: [(i32, &str, &str); 5] = [
-  (160, "\u{eca5}", "Group by app"),
-  (130, "\u{e8fd}", "List"),
-  (96, "\u{ed1a}", "Hide system and unowned entries"),
-  (56, "\u{e81d}", "Go to process"),
-  (25, "\u{e712}", "More connection actions"),
+  (202, "\u{e8a9}", "Group by app"),
+  (169, "\u{e8fd}", "List"),
+  (126, "\u{ed1a}", "Hide system and unowned entries"),
+  (69, "\u{e81d}", "Go to process"),
+  (29, "\u{e712}", "More connection actions"),
 ];
 const UNSUPPORTED: &str =
   "Only established IPv4 TCP connections with a verified, non-system owner can be closed.";
@@ -265,11 +265,11 @@ impl Page {
       64,
       90,
       width * 18 / 100,
-      78,
+      98,
       width * 18 / 100,
-      90,
+      96,
     ];
-    let mins = [96, 48, 76, 76, 62, 76, 64];
+    let mins = [96, 48, 76, 76, 94, 76, 94];
     for i in 0..7 {
       if self.widths[i] != 0 {
         sizes[i] = self.widths[i].max(mins[i])
@@ -558,21 +558,6 @@ impl Page {
 }
 
 impl Window {
-  pub(super) unsafe fn connection_bar(&mut self) {
-    let p = self.connection.as_mut().unwrap();
-    let slots = Page::slots(self.layout);
-    p.first = p.first.min(p.visible.len().saturating_sub(slots));
-    let si = SCROLLINFO {
-      cbSize: size_of::<SCROLLINFO>() as u32,
-      fMask: SIF_PAGE | SIF_RANGE | SIF_POS | SIF_DISABLENOSCROLL,
-      nMax: p.visible.len().saturating_sub(1) as i32,
-      nPage: slots as u32,
-      nPos: p.first as i32,
-      ..zeroed()
-    };
-    SendMessageW(self.bar, SBM_SETSCROLLINFO, 1, &si as *const _ as isize);
-  }
-
   pub(super) unsafe fn connection_action(&mut self, hwnd: HWND, id: usize) {
     let l = self.layout;
     let p = self.connection.as_mut().unwrap();
@@ -732,10 +717,10 @@ impl Window {
     let page = self.connection.as_mut().unwrap();
     let edges = page.edges(l);
     let mut id = 0;
-    if (36..STRIP).contains(&y) {
+    if (TITLE_BAR..STRIP).contains(&y) {
       id = BUTTONS
         .iter()
-        .position(|(r, _, _)| (x - l.width + r).abs() <= 14)
+        .position(|(r, _, _)| (x - l.width + r).abs() <= 16)
         .map_or(0, |i| i + 1);
     } else if (STRIP..LIST).contains(&y) {
       if right {
@@ -748,9 +733,9 @@ impl Window {
           page.drag = Some((i - 1, x, edges[i] - edges[i - 1]));
           SetCapture(hwnd);
         }
-      } else if (edges[3] - 26..edges[3]).contains(&x) {
+      } else if (edges[3] - 28..edges[3]).contains(&x) {
         id = page.menu(hwnd, 1);
-      } else if (edges[8] - 26..edges[8]).contains(&x) {
+      } else if (edges[8] - 28..edges[8]).contains(&x) {
         id = page.menu(hwnd, 2);
       } else if let Some(i) = (0..8).find(|&i| x >= edges[i] && x < edges[i + 1]) {
         page.desc = page.sort == i && !page.desc;
@@ -763,7 +748,7 @@ impl Window {
       if pos < page.visible.len() {
         page.choose(pos, l);
         if page.visible[pos].count > 1 {
-          if !right && (double || x < MARGIN + 23) {
+          if !right && (double || x < MARGIN + 26) {
             page.toggle(l)
           }
         } else if double {
@@ -780,9 +765,6 @@ impl Window {
       && (page.protocol != 0 || page.state != 0)
     {
       id = 37;
-    } else if y >= l.height - FOOT && l.width - x < 200 {
-      self.perf_action(hwnd, 6);
-      return;
     }
     self.update(hwnd);
     if id != 0 {
@@ -800,15 +782,6 @@ impl Window {
       SB_LINEDOWN => p.first + 1,
       SB_PAGEUP => p.first.saturating_sub(slots),
       SB_PAGEDOWN => p.first + slots,
-      SB_THUMBPOSITION | SB_THUMBTRACK => {
-        let mut info = SCROLLINFO {
-          cbSize: size_of::<SCROLLINFO>() as u32,
-          fMask: SIF_TRACKPOS,
-          ..zeroed()
-        };
-        SendMessageW(self.bar, SBM_GETSCROLLINFO, 0, &mut info as *mut _ as isize);
-        info.nTrackPos.max(0) as usize
-      }
       _ => p.first.saturating_add_signed(delta),
     };
     self.update(hwnd);

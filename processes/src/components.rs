@@ -136,6 +136,8 @@ pub unsafe fn compatible(hwnd: HWND) -> bool {
 pub unsafe fn tray() -> HWND {
   FindWindowW(w!("TrayPulseToolkit"), null())
 }
+/// The first section button.
+pub const NAV_TOP: i32 = STRIP + 4;
 impl Page {
   pub fn new() -> Self {
     let mut p = Self {
@@ -348,7 +350,7 @@ impl Page {
     self.rows = rows
   }
   pub fn slots(l: Layout) -> usize {
-    ((l.height - FOOT - 130) / 54).max(1) as usize
+    ((l.height - FOOT - settings::CARDS) / settings::CARD).max(1) as usize
   }
   pub fn scroll(&mut self, l: Layout, delta: isize) {
     self.focus = self

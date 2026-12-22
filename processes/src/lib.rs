@@ -1,3 +1,4 @@
+mod about;
 mod activity;
 pub mod launch;
 mod performance;
@@ -13,14 +14,20 @@ mod components;
 mod config;
 mod connections;
 mod history;
+mod placement;
 #[path = "../../src/preferences.rs"]
 mod preferences;
+#[allow(dead_code)]
+#[path = "../../src/rules.rs"]
+mod rules;
+mod run;
 mod sample;
 mod services;
 mod settings;
 mod startup;
 mod widgets;
 
+use info::wide;
 pub use sample::{Monitor, Process, Sample};
 use std::{
   cell::RefCell,
@@ -39,36 +46,50 @@ use windows_sys::{
   },
 };
 
-// Logical pixels. Reserve the same space for the toolbar in both renderers.
+// Logical pixels. Leave room for the toolbar.
 pub fn tabs(width: i32) -> impl Iterator<Item = (&'static str, i32)> {
   let labels = [
-    ("Processes", 55),
-    ("Performance", 70),
-    ("Services", 45),
-    ("Startup", 41),
-    ("Connections", 67),
-    ("History", 39),
-    ("Components", 69),
-    ("Settings", 44),
-    ("About", 34),
+    ("Processes", 56),
+    ("Performance", 73),
+    ("Services", 46),
+    ("Startup", 42),
+    ("Connections", 72),
+    ("History", 41),
+    ("Components", 74),
+    ("Settings", 47),
+    ("About", 36),
   ];
-  let padding = ((width - 320 - labels.iter().map(|(_, w)| w).sum::<i32>()) / 9).clamp(0, 21);
+  let padding =
+    ((width - MARGIN - 372 - labels.iter().map(|(_, w)| w).sum::<i32>()) / 9).clamp(0, 28);
   labels.into_iter().map(move |(name, w)| (name, w + padding))
 }
 
 const READY: u32 = WM_APP + 1;
 const OWNER: u32 = WM_APP + 3;
 const FILTER: u32 = WM_APP + 2;
-const STRIP: i32 = 68;
-const HEADER: i32 = 177;
-const TOP: i32 = 219;
-const ROW: i32 = 24;
-const FOOT: i32 = 24;
-const PANEL: i32 = 276;
-const MARGIN: i32 = 10;
-const BAR: i32 = 9;
+const MIN_WIDTH: i32 = 940;
+const MIN_HEIGHT: i32 = 560;
+const TITLE_BAR: i32 = 48;
+/// Where the pages start, under the title bar and the tabs.
+const STRIP: i32 = 86;
+const HEADER: i32 = 224;
+const TOP: i32 = 277;
+const ROW: i32 = 30;
+const FOOT: i32 = 32;
+const PANEL: i32 = 349;
+const MARGIN: i32 = 13;
+const BAR: i32 = 10;
+/// Height of the details pane's own title.
+const TIPS: i32 = 62;
 const SLOTS: usize = 24;
-const WIDTH: [i32; 7] = [0, 55, 54, 74, 76, 76, 57];
+const WIDTH: [i32; 7] = [0, 64, 66, 80, 96, 96, 64];
+
+fn indent(depth: usize) -> i32 {
+  (depth as i32 * 20).min(120)
+}
+fn inside([left, top, w, h]: [i32; 4], x: i32, y: i32) -> bool {
+  (left..left + w).contains(&x) && (top..top + h).contains(&y)
+}
 
 fn values(p: &Process) -> [f64; 7] {
   [
@@ -266,8 +287,8 @@ impl View {
     } else if (layout.top()..layout.height - FOOT).contains(&y) {
       let index = (self.first + (y - layout.top()) / ROW) as usize;
       let arrow = match self.rows.get(index) {
-        Some(Row::Item(_, depth, _)) => x < MARGIN + 34 + (*depth as i32 * 14).min(90),
-        _ => x < MARGIN + 25,
+        Some(Row::Item(_, depth, _)) => x < MARGIN + 26 + indent(*depth),
+        _ => x < MARGIN + 26,
       };
       self.activate(
         index,
@@ -355,7 +376,7 @@ impl Layout {
   fn header(&self) -> i32 {
     match settings::pref(preferences::OVERVIEW) {
       2 => STRIP,
-      0 if self.height > 0 && self.height < 610 => STRIP,
+      0 if self.height > 0 && self.height < 640 => STRIP,
       _ => HEADER,
     }
   }
@@ -379,7 +400,7 @@ impl Layout {
   }
   fn configure(&mut self, b: &Browser) {
     if self.side && b.panel > 0 {
-      self.panel = b.panel.clamp(226, (self.width - 755).max(226));
+      self.panel = b.panel.clamp(226, (self.width - 640).max(226));
       self.end = self.width - MARGIN - BAR - self.panel;
     }
     let mut space = self.end - MARGIN - 180;
@@ -391,13 +412,24 @@ impl Layout {
       let auto = match field {
         47..=51 | 57..=60 => 180,
         1..=6 => WIDTH[field],
-        66 | 67 | 74 => 76,
+        66 | 67 | 74 => 96,
         _ => ((LABELS[field].len() as i32) * 7 + 30).max(96),
       };
       let width = b.widths.get(&field).copied().unwrap_or(auto);
       *cell = if space >= 58 { width.min(space) } else { 0 };
       space -= *cell;
     }
+  }
+  /// Where the details stop: above the buttons when a process is selected.
+  fn side_bottom(&self, selected: bool) -> i32 {
+    self.height - FOOT - 1 - if selected { 56 } else { 0 }
+  }
+  /// End task and End process tree, at the bottom of the details pane.
+  fn side_buttons(&self) -> [[i32; 4]; 2] {
+    let left = self.end + BAR + 17;
+    let w = (self.panel - 46) / 2;
+    let y = self.side_bottom(true) + 12;
+    [[left, y, w, 32], [left + w + 8, y, w, 32]]
   }
   fn page(self) -> i32 {
     ((self.height - self.top() - FOOT) / ROW).max(1)
@@ -408,6 +440,36 @@ impl Layout {
     } else {
       self.end - self.widths[i..].iter().sum::<i32>()
     }
+  }
+}
+
+/// A thin scroll bar: where it is and which part of the content shows.
+pub struct Track {
+  area: [i32; 4],
+  total: i32,
+  page: i32,
+  first: i32,
+}
+impl Track {
+  /// Top and height of the handle, if there is anything to scroll.
+  fn grip(&self) -> Option<(i32, i32)> {
+    let [_, top, _, height] = self.area;
+    if self.page < 1 || self.total <= self.page || height < 40 {
+      return None;
+    }
+    let size = (height * self.page / self.total).max(28);
+    let past = self.total - self.page;
+    let y = (height - size) as i64 * self.first.clamp(0, past) as i64 / past as i64;
+    Some((top + y as i32, size))
+  }
+  /// The first item to show when the top of the handle is dragged to `y`.
+  fn at(&self, y: i32) -> i32 {
+    let Some((_, size)) = self.grip() else {
+      return self.first;
+    };
+    let room = (self.area[3] - size).max(1);
+    let past = (self.total - self.page) as i64;
+    ((y - self.area[1]).clamp(0, room) as i64 * past / room as i64) as i32
   }
 }
 
@@ -436,10 +498,8 @@ enum Request {
 }
 struct Window {
   edit: HWND,
-  button: HWND,
   tips: HWND,
   hints: Vec<Vec<u16>>,
-  bar: HWND,
   dpi: i32,
   layout: Layout,
   view: View,
@@ -453,12 +513,15 @@ struct Window {
   connection: Option<connections::Page>,
   options: Option<settings::Page>,
   components: Option<components::Page>,
+  about: Option<about::Page>,
   timeline: Option<history::Page>,
   connection_target: Option<browser::Key>,
   service_target: Option<(u32, String)>,
   busy: bool,
   wheel: i32,
   drag: Option<(usize, i32, bool)>,
+  /// The scroll bar being dragged and where its handle was caught.
+  grab: Option<(usize, i32)>,
 }
 
 impl Drop for Window {
@@ -471,23 +534,20 @@ impl Drop for Window {
 }
 impl Window {
   unsafe fn create(hwnd: HWND) -> Self {
-    let child = |class, title, style, id: usize| {
-      CreateWindowExW(
-        0,
-        class,
-        title,
-        WS_CHILD | WS_VISIBLE | style,
-        0,
-        0,
-        0,
-        0,
-        hwnd,
-        id as HMENU,
-        GetModuleHandleW(null()),
-        null(),
-      )
-    };
-    let edit = child(w!("EDIT"), null(), ES_AUTOHSCROLL as u32, 1);
+    let edit = CreateWindowExW(
+      0,
+      w!("EDIT"),
+      null(),
+      WS_CHILD | ES_AUTOHSCROLL as u32,
+      0,
+      0,
+      0,
+      0,
+      hwnd,
+      1 as HMENU,
+      GetModuleHandleW(null()),
+      null(),
+    );
     use windows_sys::Win32::UI::Controls::*;
     InitCommonControls();
     let tips = CreateWindowExW(
@@ -505,9 +565,6 @@ impl Window {
       null(),
     );
     SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, 350);
-    let button = child(w!("BUTTON"), w!("◧"), BS_PUSHBUTTON as u32, 2);
-    ShowWindow(edit, SW_HIDE);
-    let bar = child(w!("SCROLLBAR"), null(), SBS_VERT as u32, 3);
     let (request, requests) = sync_channel(3);
     let (results, reply) = sync_channel(1);
     let target = hwnd as usize;
@@ -630,10 +687,8 @@ impl Window {
     let dpi = settings::dpi(hwnd);
     let mut window = Self {
       edit,
-      button,
       tips,
       hints: Vec::new(),
-      bar,
       dpi,
       layout: Layout::default(),
       view: View::load(),
@@ -647,18 +702,22 @@ impl Window {
       connection: None,
       options: None,
       components: None,
+      about: None,
       timeline: None,
       connection_target: None,
       service_target: None,
       busy: false,
       wheel: 0,
       drag: None,
+      grab: None,
     };
     window.restore_layout();
     settings::effects(hwnd);
     let page = match std::env::args().nth(1).as_deref() {
       Some("--components") => "Components",
+      Some("--about") => "About",
       Some("--settings") => "Settings",
+      None | Some("--standard") if settings::first_run() => "Welcome",
       _ => settings::start_page(),
     };
     if page == "Processes" {
@@ -672,7 +731,7 @@ impl Window {
   }
 
   fn tick(&mut self) {
-    if self.options.is_some() {
+    if self.options.is_some() || self.about.is_some() {
       return;
     }
     if self.components.as_ref().is_some_and(|p| p.section != 3) {
@@ -738,27 +797,34 @@ impl Window {
       SendMessageW(self.tips, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
     };
     if self.options.is_some() {
-      add(10, 72, 200, 32, "Search settings (Ctrl+F)")
+      {
+        let (edge, side, _) = settings::Page::bounds(l);
+        add(edge, STRIP + 4, side, 32, "Search settings (Ctrl+F)");
+        let [x, y, w, h] = settings::Page::reset(l);
+        add(x, y, w, h, settings::hint(settings::RESET))
+      }
+    } else if self.about.is_some() {
     } else if self.components.is_some() {
+      let (edge, side, _) = settings::Page::bounds(l);
       add(
-        10,
-        81,
-        190,
-        210,
+        edge,
+        components::NAV_TOP,
+        side,
+        5 * settings::NAV_STEP,
         "Use left and right arrow keys to switch sections",
       );
     } else if self.timeline.is_some() {
       add(
-        l.width - 42,
-        38,
+        l.width - 45,
+        48,
         32,
-        26,
+        32,
         "Recording, storage, events and keyboard controls",
       );
-      add(l.width - 77, 38, 32, 26, "Go to selected process");
+      add(l.width - 85, 48, 32, 32, "Go to selected process");
     } else if let Some(p) = &mut self.connection {
       for (right, _, label) in connections::BUTTONS {
-        add(l.width - right - 14, 38, 28, 25, label)
+        add(l.width - right - 16, 48, 32, 32, label)
       }
       let edges = p.edges(l);
       for (pos, line) in p
@@ -783,10 +849,10 @@ impl Window {
         }
       }
       p.hints_dirty = false;
-      add(MARGIN,STRIP,l.width-2*MARGIN,30,"Click to sort. Filter by protocol or status. Drag a divider to resize or double-click to reset.");
+      add(MARGIN,STRIP,l.width-2*MARGIN,36,"Click to sort. Filter by protocol or status. Drag a divider to resize or double-click to reset.");
     } else if let Some(p) = &mut self.startup {
       for (right, _, label) in startup::BUTTONS {
-        add(l.width - right - 14, 38, 28, 25, label);
+        add(l.width - right - 16, 48, 32, 32, label);
       }
       let edges = p.edges(l);
       for (pos, &n) in p
@@ -807,10 +873,10 @@ impl Window {
         }
       }
       p.hints_dirty = false;
-      add(MARGIN,STRIP,l.width-2*MARGIN,30,"Click to sort. Right-click to filter locations. Drag a divider to resize or double-click to reset.");
+      add(MARGIN,STRIP,l.width-2*MARGIN,36,"Click to sort. Right-click to filter locations. Drag a divider to resize or double-click to reset.");
     } else if let Some(p) = &mut self.services {
       for (right, _, label) in services::BUTTONS {
-        add(l.width - right - 14, 38, 28, 25, label);
+        add(l.width - right - 16, 48, 32, 32, label);
       }
       let edges = p.edges(l);
       for (pos, &n) in p
@@ -830,36 +896,35 @@ impl Window {
         }
       }
       p.hints_dirty = false;
-      add(MARGIN,STRIP,l.width-2*MARGIN,30,"Click to sort. Right-click to filter a column. Drag a divider to resize or double-click to reset.");
+      add(MARGIN,STRIP,l.width-2*MARGIN,36,"Click to sort. Right-click to filter a column. Drag a divider to resize or double-click to reset.");
     } else if self.page.is_none() {
       for (right, label) in [
-        (292, "Group by app"),
-        (260, "Parent tree"),
-        (228, "Flat list"),
-        (196, "Columns and layout"),
-        (162, "Show focus list only"),
-        (129, "Hide or show the system session"),
-        (59, "Pick a window in three seconds"),
-        (25, "Tools and process actions"),
+        (350, "Group by app"),
+        (317, "Parent tree"),
+        (284, "Flat list"),
+        (251, "Columns and layout"),
+        (206, "Show focus list only"),
+        (166, "Hide or show the system session"),
+        (126, "Hide or show the details pane"),
+        (69, "Pick a window in three seconds"),
+        (29, "Tools and process actions"),
       ] {
-        add(l.width - right - 14, 38, 28, 25, label);
+        add(l.width - right - 16, 48, 32, 32, label);
       }
     } else {
-      for (right, label) in performance::BUTTONS {
-        add(l.width - right - 28, 38, 56, 25, label);
-      }
+      add(l.width - 45, 48, 32, 32, "Device, chart and core options");
     }
     let mut left = MARGIN;
     for (i, (name, width)) in tabs(l.width).enumerate() {
       if settings::rail() > 0 {
-        add(-42, 38 + 38 * i as i32, 42, 38, settings::tr(i));
+        add(-42, 38 + 38 * i as i32, 42, 38, settings::PAGES[i]);
         continue;
       }
       add(
         left,
-        36,
+        49,
         width,
-        30,
+        32,
         if name == "Processes" {
           "Processes and views"
         } else if name == "Performance" {
@@ -877,18 +942,19 @@ impl Window {
         } else if name == "History" {
           "Explore local recordings and process observations"
         } else {
-          "Not available yet"
+          "Version, links, privacy and licenses"
         },
       );
       left += width;
     }
-    add(l.width - 152, 2, 38, 31, "Keep on top");
+    add(l.width - 184, 2, 46, 30, "Keep on top");
     if self.page.is_some()
       || self.services.is_some()
       || self.startup.is_some()
       || self.connection.is_some()
       || self.options.is_some()
       || self.components.is_some()
+      || self.about.is_some()
       || self.timeline.is_some()
     {
       return;
@@ -978,6 +1044,7 @@ impl Window {
             && self.connection.is_none()
             && self.options.is_none()
             && self.components.is_none()
+            && self.about.is_none()
             && self.timeline.is_none() =>
         {
           sample
@@ -1068,72 +1135,14 @@ impl Window {
     l.configure(&self.view.browser);
     self.layout = l;
     self.tooltips(hwnd);
-    self.paint.resize(rect.right);
-    for control in [self.edit, self.button] {
-      SendMessageW(control, WM_SETFONT, self.paint.font() as usize, 1);
-    }
+    SendMessageW(self.edit, WM_SETFONT, self.paint.font() as usize, 1);
     MoveWindow(
       self.edit,
-      px(l.width / 2 - 128 + settings::rail()),
-      px(11),
-      px(233),
-      px(18),
+      px(l.width / 2 - 158 + settings::rail()),
+      px(15),
+      px(290),
+      px(19),
       1,
-    );
-    MoveWindow(
-      self.button,
-      px(l.width - 108 + settings::rail()),
-      px(39),
-      px(27),
-      px(24),
-      1,
-    );
-    ShowWindow(
-      self.button,
-      if l.width >= 950
-        && self.page.is_none()
-        && self.services.is_none()
-        && self.startup.is_none()
-        && self.connection.is_none()
-        && self.options.is_none()
-        && self.components.is_none()
-        && self.timeline.is_none()
-      {
-        SW_SHOWNA
-      } else {
-        SW_HIDE
-      },
-    );
-    SetWindowTextW(self.button, if l.side { w!("◧") } else { w!("◨") });
-    let (bar_x, bar_y, bar_bottom) =
-      if self.services.is_some() || self.startup.is_some() || self.connection.is_some() {
-        (
-          l.width - MARGIN - BAR,
-          services::LIST,
-          FOOT + services::SUMMARY,
-        )
-      } else {
-        (l.end, l.top(), FOOT)
-      };
-    MoveWindow(
-      self.bar,
-      px(bar_x + settings::rail()),
-      px(bar_y),
-      px(BAR),
-      px((l.height - bar_y - bar_bottom).max(0)),
-      1,
-    );
-    ShowWindow(
-      self.bar,
-      if self.page.is_some()
-        || self.options.is_some()
-        || self.components.is_some()
-        || self.timeline.is_some()
-      {
-        SW_HIDE
-      } else {
-        SW_SHOWNA
-      },
     );
     if let Some(p) = &mut self.page {
       p.clamp(l);
@@ -1160,12 +1169,19 @@ impl Window {
     }
   }
   unsafe fn switch_page(&mut self, hwnd: HWND, name: &str) {
+    let welcome = name == "Welcome";
     let performance = name == "Performance";
     let services = name == "Services";
     let startup = name == "Startup";
     let connection = name == "Connections";
     let options = name == "Settings";
     let components = name == "Components";
+    let about = welcome || name == "About";
+    if let Some(p) = self.about.as_mut().filter(|p| about && p.welcome) {
+      *p = about::Page::default();
+      self.update(hwnd);
+      return;
+    }
     let timeline = name == "History";
     if self.page.is_some() == performance
       && self.services.is_some() == services
@@ -1173,6 +1189,7 @@ impl Window {
       && self.connection.is_some() == connection
       && self.options.is_some() == options
       && self.components.is_some() == components
+      && self.about.is_some() == about
       && self.timeline.is_some() == timeline
     {
       return;
@@ -1199,34 +1216,35 @@ impl Window {
     self.startup = startup.then(startup::Page::new);
     self.connection = connection.then(connections::Page::new);
     self.components = components.then(components::Page::new);
-    if components || options {
+    self.about = about.then(|| {
+      if welcome {
+        about::Page::welcome()
+      } else {
+        about::Page::default()
+      }
+    });
+    if components || options || about {
       let _ = self.request.try_send(Request::Pause);
     }
     self.timeline = timeline.then(history::Page::default);
     self.restore_layout();
-    SetTimer(
-      hwnd,
-      1,
-      if timeline || components {
-        1000
-      } else if connection {
-        settings::pace(true)
-      } else {
-        tools::PACE[self.view.browser.interval]
-      },
-      None,
-    );
-    if options {
-      KillTimer(hwnd, 1);
-    }
+    self.restart_timer(hwnd);
     self.drag = None;
+    self.grab = None;
     KillTimer(hwnd, 2);
-    let text =
-      if performance || services || startup || connection || timeline || components || options {
-        ""
-      } else {
-        &self.view.query
-      };
+    let text = if performance
+      || services
+      || startup
+      || connection
+      || timeline
+      || components
+      || options
+      || about
+    {
+      ""
+    } else {
+      &self.view.query
+    };
     SetWindowTextW(self.edit, info::wide(text).as_ptr());
     ShowWindow(self.edit, if text.is_empty() { SW_HIDE } else { SW_SHOWNA });
     self.resize(hwnd);
@@ -1237,9 +1255,205 @@ impl Window {
       || timeline
       || components
       || options
+      || about
     {
       self.tick();
     }
+  }
+
+  /// Pages whose toolbar has only the two buttons every page has.
+  fn simple_page(&self) -> bool {
+    self.page.is_some()
+      || self.options.is_some()
+      || self.components.is_some()
+      || self.about.is_some()
+  }
+  unsafe fn page_menu(&mut self, hwnd: HWND) {
+    if let Some(p) = &mut self.page {
+      let id = p.options(hwnd, self.layout);
+      self.perf_action(hwnd, id);
+    } else {
+      tools::menu(hwnd, self, 3);
+    }
+  }
+  unsafe fn restart_timer(&self, hwnd: HWND) {
+    if self.options.is_some() || self.about.is_some() {
+      KillTimer(hwnd, 1);
+      return;
+    }
+    let pace = if self.timeline.is_some() {
+      1000 / history::TICK as u32
+    } else if self.components.is_some() {
+      1000
+    } else if self.connection.is_some() {
+      settings::pace(true)
+    } else {
+      tools::PACE[self.view.browser.interval]
+    };
+    SetTimer(hwnd, 1, pace, None);
+  }
+  /// The status bar's refresh interval, for the page that is open.
+  unsafe fn interval_menu(&mut self, hwnd: HWND) {
+    let current = if self.connection.is_some() {
+      settings::pref(preferences::CONNECTION)
+    } else {
+      self.view.browser.interval
+    };
+    let id = tools::interval(hwnd, current);
+    if id == 0 {
+      return;
+    }
+    if self.connection.is_some() {
+      settings::set(preferences::CONNECTION, (id - 70) as u8);
+    } else {
+      self.view.browser.interval = id - 70;
+    }
+    self.restart_timer(hwnd);
+    self.update(hwnd);
+  }
+
+  /// Every scroll bar on the open page.
+  fn tracks(&self) -> Vec<Track> {
+    let l = self.layout;
+    let list = |top: i32, bottom: i32, total: usize, page: usize, first: usize| Track {
+      area: [l.width - MARGIN - BAR, top, BAR, bottom - top],
+      total: total as i32,
+      page: page as i32,
+      first: first as i32,
+    };
+    let bottom = l.height - FOOT;
+    let end = bottom - services::SUMMARY;
+    if self.about.is_some() {
+      vec![]
+    } else if let Some(p) = &self.options {
+      let slots = settings::Page::slots(l);
+      let mut t = list(settings::CARDS, bottom, p.keys.len(), slots, p.first);
+      t.area[0] = l.width - 12;
+      vec![t]
+    } else if let Some(p) = &self.components {
+      let slots = components::Page::slots(l);
+      let mut t = list(settings::CARDS, bottom, p.rows.len(), slots, p.first);
+      t.area[0] = l.width - 12;
+      vec![t]
+    } else if let Some(p) = &self.timeline {
+      let top = p.table(l) + history::ROWS;
+      vec![list(top, end, p.visible.len(), p.slots(l), p.first)]
+    } else if let Some(p) = &self.connection {
+      let slots = connections::Page::slots(l);
+      vec![list(services::LIST, end, p.visible.len(), slots, p.first)]
+    } else if let Some(p) = &self.startup {
+      let slots = startup::Page::slots(l);
+      vec![list(services::LIST, end, p.visible.len(), slots, p.first)]
+    } else if let Some(p) = &self.services {
+      let slots = services::Page::slots(l);
+      vec![list(services::LIST, end, p.visible.len(), slots, p.first)]
+    } else if let Some(p) = &self.page {
+      let count = p.visible().count();
+      let slots = performance::Page::slots(l);
+      let mut rail = list(performance::START, bottom, count, slots, p.first);
+      rail.area[0] = performance::RAIL + 6;
+      let room = (bottom - p.top() - 2).max(0);
+      let content = list(p.top(), bottom - 2, p.height(l), room as usize, p.offset);
+      vec![rail, content]
+    } else {
+      let v = &self.view;
+      let mut rows = list(
+        l.top(),
+        bottom - 2,
+        v.rows.len(),
+        l.page() as usize,
+        v.first as usize,
+      );
+      rows.area[0] = l.end;
+      let mut tracks = vec![rows];
+      if l.side {
+        let top = l.header() + TIPS;
+        let bottom = l.side_bottom(v.selected.is_some());
+        tracks.push(list(
+          top,
+          bottom,
+          self.paint.detail_height as usize,
+          (bottom - top).max(0) as usize,
+          v.side_offset as usize,
+        ));
+      }
+      tracks
+    }
+  }
+  unsafe fn scroll_to(&mut self, hwnd: HWND, track: usize, first: i32) {
+    let first = first.max(0) as usize;
+    if self.options.is_some() {
+      let delta = first as isize - self.options.as_ref().map_or(0, |p| p.first as isize);
+      if delta != 0 {
+        self.preference_scroll(hwnd, -1, delta);
+      }
+      return;
+    }
+    if let Some(p) = &mut self.components {
+      p.first = first;
+      p.focus = p
+        .focus
+        .clamp(first, first + components::Page::slots(self.layout) - 1);
+    } else if let Some(p) = &mut self.timeline {
+      p.first = first;
+    } else if let Some(p) = &mut self.connection {
+      p.first = first;
+      p.hints_dirty = true;
+    } else if let Some(p) = &mut self.startup {
+      p.first = first;
+      p.hints_dirty = true;
+    } else if let Some(p) = &mut self.services {
+      p.first = first;
+      p.hints_dirty = true;
+    } else if let Some(p) = &mut self.page {
+      if track == 0 {
+        p.first = first;
+      } else {
+        p.offset = first;
+      }
+    } else if track == 0 {
+      self.view.first = first as i32;
+    } else {
+      self.view.side_offset = first as i32;
+    }
+    self.update(hwnd);
+  }
+  /// Mouse input that belongs to a scroll bar. Returns whether it was used.
+  unsafe fn scroll_mouse(&mut self, hwnd: HWND, msg: u32, x: i32, y: i32) -> bool {
+    if msg == WM_LBUTTONUP {
+      if self.grab.take().is_none() {
+        return false;
+      }
+      ReleaseCapture();
+      return true;
+    }
+    if msg == WM_MOUSEMOVE {
+      let Some((i, caught)) = self.grab else {
+        return false;
+      };
+      if let Some(t) = self.tracks().get(i) {
+        let first = t.at(y - caught);
+        if first != t.first {
+          self.scroll_to(hwnd, i, first);
+        }
+      }
+      return true;
+    }
+    for (i, t) in self.tracks().into_iter().enumerate() {
+      let Some((top, height)) = t.grip().filter(|_| inside(t.area, x, y)) else {
+        continue;
+      };
+      if (top..top + height).contains(&y) {
+        self.grab = Some((i, y - top));
+        SetCapture(hwnd);
+      } else {
+        let step = if y < top { -t.page } else { t.page };
+        let past = t.total - t.page;
+        self.scroll_to(hwnd, i, (t.first + step).clamp(0, past));
+      }
+      return true;
+    }
+    false
   }
 
   unsafe fn perf_action(&mut self, hwnd: HWND, cmd: usize) {
@@ -1264,21 +1478,25 @@ impl Window {
   }
 
   unsafe fn update(&mut self, hwnd: HWND) {
-    if self.connection.is_some() {
-      self.connection_bar();
-      if self.connection.as_ref().is_some_and(|p| p.hints_dirty) {
+    let l = self.layout;
+    if let Some(p) = &mut self.connection {
+      let last = p.visible.len().saturating_sub(connections::Page::slots(l));
+      p.first = p.first.min(last);
+      if p.hints_dirty {
         self.tooltips(hwnd);
       }
     }
-    if self.startup.is_some() {
-      self.startup_bar();
-      if self.startup.as_ref().is_some_and(|p| p.hints_dirty) {
+    if let Some(p) = &mut self.startup {
+      let last = p.visible.len().saturating_sub(startup::Page::slots(l));
+      p.first = p.first.min(last);
+      if p.hints_dirty {
         self.tooltips(hwnd);
       }
     }
-    if self.services.is_some() {
-      self.service_bar();
-      if self.services.as_ref().is_some_and(|p| p.hints_dirty) {
+    if let Some(p) = &mut self.services {
+      let last = p.visible.len().saturating_sub(services::Page::slots(l));
+      p.first = p.first.min(last);
+      if p.hints_dirty {
         self.tooltips(hwnd);
       }
     }
@@ -1288,6 +1506,7 @@ impl Window {
       || self.connection.is_some()
       || self.options.is_some()
       || self.components.is_some()
+      || self.about.is_some()
       || self.timeline.is_some()
     {
       InvalidateRect(hwnd, null(), 0);
@@ -1296,15 +1515,6 @@ impl Window {
     let page = self.layout.page();
     let count = self.view.rows.len() as i32;
     self.view.first = self.view.first.clamp(0, (count - page).max(0));
-    let info = SCROLLINFO {
-      cbSize: size_of::<SCROLLINFO>() as u32,
-      fMask: SIF_PAGE | SIF_RANGE | SIF_POS | SIF_DISABLENOSCROLL,
-      nMax: (count - 1).max(0),
-      nPage: page as u32,
-      nPos: self.view.first,
-      ..zeroed()
-    };
-    SendMessageW(self.bar, SBM_SETSCROLLINFO, 1, &info as *const _ as isize);
     InvalidateRect(hwnd, null(), 0);
   }
 
@@ -1318,15 +1528,6 @@ impl Window {
       SB_LINEDOWN => first + 1,
       SB_PAGEUP => first - page,
       SB_PAGEDOWN => first + page,
-      SB_THUMBTRACK | SB_THUMBPOSITION => {
-        let mut info = SCROLLINFO {
-          cbSize: size_of::<SCROLLINFO>() as u32,
-          fMask: SIF_TRACKPOS,
-          ..zeroed()
-        };
-        SendMessageW(self.bar, SBM_GETSCROLLINFO, 0, &mut info as *mut _ as isize);
-        info.nTrackPos
-      }
       _ => first,
     }
   }
@@ -1353,6 +1554,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         && IsWindowVisible(hwnd) != 0
         && launch::elevated() != Some(true) =>
     {
+      placement::save(hwnd);
       ShowWindow(hwnd, SW_HIDE);
       KillTimer(hwnd, 1);
       SetTimer(hwnd, 9, 2000, None);
@@ -1370,7 +1572,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       APP.with(|a| *a.borrow_mut() = Some(window));
       return 0;
     }
+    WM_EXITSIZEMOVE => {
+      placement::save(hwnd);
+      return 0;
+    }
     WM_DESTROY => {
+      placement::save(hwnd);
       KillTimer(hwnd, 1);
       APP.with(|a| {
         if let Ok(mut state) = a.try_borrow_mut() {
@@ -1404,12 +1611,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       let mut r = zeroed();
       GetClientRect(hwnd, &mut r);
       let dpi = settings::dpi(hwnd);
-      if pt.y >= 0 && pt.y < scale(36, dpi) && pt.x >= 0 && pt.x < r.right {
+      if pt.y >= 0 && pt.y < scale(TITLE_BAR, dpi) && pt.x >= 0 && pt.x < r.right {
         if pt.y < scale(4, dpi) && IsZoomed(hwnd) == 0 {
           return HTTOP as isize;
         }
-        if pt.x >= r.right - scale(152, dpi)
-          || (pt.x - (r.right + scale(settings::rail(), dpi)) / 2).abs() < scale(156, dpi)
+        if pt.x >= r.right - scale(184, dpi) && pt.y < scale(32, dpi)
+          || (pt.x - (r.right + scale(settings::rail(), dpi)) / 2).abs() < scale(192, dpi)
         {
           return HTCLIENT as isize;
         }
@@ -1418,11 +1625,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       return DefWindowProcW(hwnd, msg, wp, lp);
     }
     WM_ERASEBKGND => return 1,
+    // The Settings cards paint every pixel, so Windows must not fill them first.
+    WM_CTLCOLORBTN => return GetStockObject(NULL_BRUSH) as isize,
     WM_GETMINMAXINFO => {
       let dpi = settings::dpi(hwnd);
       (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT {
-        x: scale(850, dpi),
-        y: scale(500, dpi),
+        x: scale(MIN_WIDTH, dpi),
+        y: scale(MIN_HEIGHT, dpi),
       };
       return 0;
     }
@@ -1453,10 +1662,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     }
     WM_COMMAND if (wp >> 16) as u32 == EN_CHANGE => {
       PostMessageW(hwnd, FILTER, 0, 0);
-      return 0;
-    }
-    WM_COMMAND if wp == 2 => {
-      PostMessageW(hwnd, WM_APP, 0, 0);
       return 0;
     }
     WM_LBUTTONDOWN => {
@@ -1493,7 +1698,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     let Some(win) = state.as_mut() else {
       return DefWindowProcW(hwnd, msg, wp, lp);
     };
-    let logical = |x: i32| x * 96 / win.dpi;
+    let dpi = win.dpi;
+    let logical = |x: i32| x * 96 / dpi;
     let rail = settings::rail();
     let lp = if rail > 0
       && matches!(
@@ -1503,7 +1709,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       let x = lp as i16 as i32 - scale(rail, win.dpi);
       if x < 0 && msg == WM_LBUTTONDOWN {
         let y = logical((lp >> 16) as i16 as i32);
-        if (38..342).contains(&y) {
+        if (38..38 + 38 * settings::PAGES.len() as i32).contains(&y) {
           win.switch_page(hwnd, settings::PAGES[((y - 38) / 38) as usize])
         }
         return 0;
@@ -1512,9 +1718,35 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     } else {
       lp
     };
+    if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE) {
+      let x = logical(lp as i16 as i32);
+      let y = logical((lp >> 16) as i16 as i32);
+      if win.scroll_mouse(hwnd, msg, x, y) {
+        return 0;
+      }
+      if msg == WM_LBUTTONDOWN && y >= win.layout.height - FOOT {
+        match win.layout.width - x {
+          146..=173 => win.perf_action(hwnd, 6),
+          174..=326 => win.interval_menu(hwnd),
+          _ => {}
+        }
+        return 0;
+      }
+      if msg == WM_LBUTTONDOWN && (TITLE_BAR..STRIP).contains(&y) && win.simple_page() {
+        match win.layout.width - x {
+          13..=45 => win.page_menu(hwnd),
+          53..=85 => {
+            win.switch_page(hwnd, "Processes");
+            tools::command(hwnd, win, 23);
+            return 0;
+          }
+          _ => {}
+        }
+      }
+    }
     match msg {
       settings::ACTION => win.preference_action(hwnd, wp, lp),
-      preferences::OPTIONS if wp < 8 => {
+      preferences::OPTIONS if wp < settings::PAGES.len() => {
         SetFocus(hwnd);
         win.switch_page(hwnd, settings::PAGES[wp])
       }
@@ -1548,22 +1780,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       }
       WM_SIZE => {
         win.resize(hwnd);
-        if win.options.is_some() {
-          KillTimer(hwnd, 1);
-          return 0;
-        }
-        SetTimer(
-          hwnd,
-          1,
-          if win.timeline.is_some() || win.components.is_some() {
-            1000
-          } else if win.connection.is_some() {
-            settings::pace(true)
-          } else {
-            tools::PACE[win.view.browser.interval]
-          },
-          None,
-        );
+        win.restart_timer(hwnd);
       }
       WM_TIMER if wp == 2 => {
         KillTimer(hwnd, 2);
@@ -1574,17 +1791,32 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         if win.busy {
           win.receive(hwnd);
         }
-        if win.components.is_some()
-          || win.timeline.as_ref().map_or(!win.view.browser.paused, |p| {
-            p.pending || p.result.recording || p.result.watch.on
-          })
-        {
+        let paused = win.view.browser.paused;
+        if win.timeline.as_ref().map_or(!paused, |p| {
+          p.pending || !paused && (p.result.recording || p.result.watch.on)
+        }) {
           win.tick();
         }
       }
       WM_DROPFILES => {
         win.switch_page(hwnd, "Processes");
         tools::drop_files(hwnd, wp, &win.view);
+      }
+      WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_CONTEXTMENU | WM_MOUSEWHEEL
+      | WM_MOUSEHWHEEL | WM_KEYDOWN
+        if win.about.is_some() =>
+      {
+        if msg == WM_KEYDOWN {
+          let p = win.about.as_mut().unwrap();
+          match wp as u16 {
+            VK_UP => p.step(-1),
+            VK_DOWN => p.step(1),
+            VK_SPACE | VK_RETURN => win.about_action(hwnd, None),
+            VK_ESCAPE => win.switch_page(hwnd, "Processes"),
+            _ => return 0,
+          }
+          win.update(hwnd);
+        }
       }
       WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_CONTEXTMENU | WM_MOUSEWHEEL
       | WM_MOUSEHWHEEL | WM_KEYDOWN
@@ -1804,7 +2036,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         let x = logical(lp as i16 as i32);
         let y = logical((lp >> 16) as i16 as i32);
         let p = win.page.as_mut().unwrap();
-        let hover = (x >= performance::RAIL && y >= STRIP).then_some((x, y));
+        let hover = p.point(x, y);
         if p.hover != hover {
           p.hover = hover;
           win.update(hwnd);
@@ -1897,6 +2129,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           win.preferences_layout(hwnd);
           return 0;
         }
+        if win.about.is_some() {
+          return 0;
+        }
         if let Some(p) = &mut win.components {
           p.query = String::from_utf16_lossy(&buf[..len as usize]);
           p.rebuild();
@@ -1963,7 +2198,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         let x = logical(lp as i16 as i32);
         let y = logical((lp >> 16) as i16 as i32);
         let center = win.layout.width / 2;
-        if rail == 0 && (36..STRIP).contains(&y) {
+        if rail == 0 && (TITLE_BAR..STRIP).contains(&y) {
           let mut left = MARGIN;
           for (name, width) in tabs(win.layout.width) {
             if (left..left + width).contains(&x) {
@@ -1975,13 +2210,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     || win.connection.is_some()
                     || win.options.is_some()
                     || win.components.is_some()
+                    || win.about.is_some()
                     || win.timeline.is_some() =>
                 {
                   win.switch_page(hwnd, "Processes")
                 }
                 "Processes" => tools::menu(hwnd, win, 0),
                 "Performance" | "Services" | "Startup" | "Connections" | "History"
-                | "Components" | "Settings" => win.switch_page(hwnd, name),
+                | "Components" | "Settings" | "About" => win.switch_page(hwnd, name),
                 _ => {}
               }
               return 0;
@@ -1989,19 +2225,29 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             left += width;
           }
         }
-        if y >= 36 && win.options.is_some() {
-          if y < 108 {
+        if y >= TITLE_BAR && win.options.is_some() {
+          let (edge, side, _) = settings::Page::bounds(win.layout);
+          if inside([edge, STRIP + 4, side, 32], x, y) {
             focus_search(win.edit)
+          } else if inside(settings::Page::reset(win.layout), x, y) {
+            PostMessageW(hwnd, settings::ACTION, settings::RESET_ALL, 0);
           }
           return 0;
         }
-        if y >= 36 && win.components.is_some() {
+        if y >= TITLE_BAR && win.about.is_some() {
+          win.about_click(hwnd, x, y);
+          return 0;
+        }
+        if y >= TITLE_BAR && win.components.is_some() {
           let p = win.components.as_mut().unwrap();
           let mut section = p.section;
-          if x < 201 && (81..291).contains(&y) {
-            section = ((y - 81) / 42) as usize
-          } else if x >= 210 && y >= 130 {
-            let index = ((y - 130) / 54) as usize;
+          let (edge, side, w) = settings::Page::bounds(win.layout);
+          let nav = [edge, components::NAV_TOP, side, 5 * settings::NAV_STEP];
+          let left = edge + side + 32;
+          if inside(nav, x, y) {
+            section = ((y - components::NAV_TOP) / settings::NAV_STEP) as usize
+          } else if (left..left + w).contains(&x) && y >= settings::CARDS {
+            let index = ((y - settings::CARDS) / settings::CARD) as usize;
             if index < components::Page::slots(win.layout) && index + p.first < p.rows.len() {
               p.focus = index + p.first;
               p.change(hwnd)
@@ -2010,23 +2256,23 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           win.component_section(hwnd, section);
           return 0;
         }
-        if y >= 36 && win.timeline.is_some() {
+        if y >= TITLE_BAR && win.timeline.is_some() {
           win.history_input(hwnd, msg, wp, lp);
           return 0;
         }
-        if y >= 36 && win.connection.is_some() {
+        if y >= TITLE_BAR && win.connection.is_some() {
           win.connection_click(hwnd, x, y, false, false);
           return 0;
         }
-        if y >= 36 && win.startup.is_some() {
+        if y >= TITLE_BAR && win.startup.is_some() {
           win.startup_click(hwnd, x, y, false, false);
           return 0;
         }
-        if y >= 36 && win.services.is_some() {
+        if y >= TITLE_BAR && win.services.is_some() {
           win.service_click(hwnd, x, y, false, false);
           return 0;
         }
-        if y >= 36 {
+        if y >= TITLE_BAR {
           if let Some(p) = &mut win.page {
             let cmd = p.click(hwnd, win.layout, x, y, false);
             win.perf_action(hwnd, cmd);
@@ -2050,9 +2296,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           return 0;
         }
         let right = win.layout.width - x;
-        if y < 36 {
-          if right <= 152 {
-            match (right - 1) / 38 {
+        if y < TITLE_BAR {
+          if right <= 184 && y < 32 {
+            match (right - 1) / 46 {
               0 => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
               }
@@ -2076,44 +2322,44 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 win.update(hwnd);
               }
             }
-          } else if (x - center).abs() <= 156 {
-            if x > center + 105 {
+          } else if (x - center).abs() <= 192 {
+            if x > center + 152 {
               SetWindowTextW(win.edit, w!(""));
             }
             focus_search(win.edit);
           }
         } else if y < STRIP {
           match right {
-            0..=41 => tools::menu(hwnd, win, 1),
-            42..=78 => tools::command(hwnd, win, 23),
-            79..=112 => tools::command(hwnd, win, 38),
-            113..=145 => tools::command(hwnd, win, 10),
-            146..=178 => tools::command(hwnd, win, 11),
-            179..=211 => tools::menu(hwnd, win, 2),
-            212..=243 => tools::command(hwnd, win, 3),
-            244..=275 => tools::command(hwnd, win, 2),
-            276..=307 => tools::command(hwnd, win, 1),
+            13..=45 => tools::menu(hwnd, win, 1),
+            53..=85 => tools::command(hwnd, win, 23),
+            110..=142 => tools::command(hwnd, win, 38),
+            150..=182 => tools::command(hwnd, win, 10),
+            190..=222 => tools::command(hwnd, win, 11),
+            234..=267 => tools::menu(hwnd, win, 2),
+            268..=300 => tools::command(hwnd, win, 3),
+            301..=333 => tools::command(hwnd, win, 2),
+            334..=367 => tools::command(hwnd, win, 1),
             _ => {}
           }
-        } else if y >= win.layout.height - FOOT && right <= 230 {
-          tools::menu(hwnd, win, 1);
-        } else if win.layout.side
-          && x > win.layout.end + BAR
-          && (win.layout.header()..win.layout.header() + 42).contains(&y)
-          && right < 70
-        {
-          if right < 40 {
-            tools::command(hwnd, win, 38);
-          } else {
+        } else if win.layout.side && x > win.layout.end + BAR {
+          let l = win.layout;
+          let right = l.width - MARGIN;
+          let selected = win.view.selected.is_some();
+          let [end, tree] = l.side_buttons();
+          let tips = l.header() + TIPS - win.view.side_offset;
+          if inside([right - 80, l.header() + 14, 29, 30], x, y) {
             tools::command(hwnd, win, 39);
+          } else if inside([right - 51, l.header() + 14, 30, 30], x, y) {
+            tools::command(hwnd, win, 38);
+          } else if selected && inside(end, x, y) {
+            tools::command(hwnd, win, 47);
+          } else if selected && inside(tree, x, y) {
+            tools::command(hwnd, win, 27);
+            tools::command(hwnd, win, 47);
+          } else if !selected && (tips..tips + 33).contains(&y) {
+            win.view.tips_hidden = !win.view.tips_hidden;
+            win.update(hwnd);
           }
-        } else if win.layout.side
-          && x > win.layout.end + BAR
-          && (win.layout.header() + 44..win.layout.header() + 76).contains(&y)
-          && win.view.selected.is_none()
-        {
-          win.view.tips_hidden = !win.view.tips_hidden;
-          win.update(hwnd);
         } else {
           let hidden = win.view.hidden;
           win.view.click(win.layout, x, y);
@@ -2220,8 +2466,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         let lines = win.wheel / 120 * 3;
         win.wheel %= 120;
         if win.layout.side && logical(point.x) - rail >= win.layout.end + BAR {
-          let limit =
-            (win.paint.detail_height - (win.layout.height - win.layout.header() - FOOT)).max(0);
+          let l = win.layout;
+          let room = l.side_bottom(win.view.selected.is_some()) - l.header() - TIPS;
+          let limit = (win.paint.detail_height - room).max(0);
           win.view.side_offset = (win.view.side_offset - lines * 18).clamp(0, limit);
         } else {
           win.view.first -= lines;
@@ -2284,24 +2531,27 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       WM_PAINT => {
         let mut ps: PAINTSTRUCT = zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
-        let saved = SaveDC(dc);
-        if rail > 0 {
-          SetViewportOrgEx(dc, scale(rail, win.dpi), 0, null_mut());
-        }
+        let mut client: RECT = zeroed();
+        GetClientRect(hwnd, &mut client);
+        let tracks = win.tracks();
         win.paint.render(
-          dc,
+          (dc, client.right, client.bottom),
           win.layout,
           &win.view,
+          &tracks,
           (
             win.page.as_ref(),
             win.timeline.as_ref(),
             win.components.as_ref(),
             win.options.as_ref(),
+            win.about.as_ref(),
           ),
-          win.services.as_ref(),
-          (win.startup.as_ref(), win.connection.as_ref()),
+          (
+            win.services.as_ref(),
+            win.startup.as_ref(),
+            win.connection.as_ref(),
+          ),
         );
-        RestoreDC(dc, saved);
         EndPaint(hwnd, &ps);
       }
       _ => {}
@@ -2322,7 +2572,7 @@ pub fn run_native() {
       return;
     }
     settings::initialize();
-    let Some(_instance) = launch::start(false) else {
+    let Some(guard) = launch::start() else {
       return;
     };
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -2336,20 +2586,16 @@ pub fn run_native() {
       ..zeroed()
     };
     RegisterClassW(&class);
-    let mut work: RECT = zeroed();
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
-    let dpi = GetDpiForSystem() as i32;
-    let width = scale(1190, dpi).min(work.right - work.left);
-    let height = scale(770, dpi).min(work.bottom - work.top);
+    let (place, maximized) = placement::load();
     let hwnd = CreateWindowExW(
       0,
       class.lpszClassName,
       w!("TrayPulse Toolkit — Processes"),
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-      (work.right + work.left - width) / 2,
-      (work.bottom + work.top - height) / 2,
-      width,
-      height,
+      place.left,
+      place.top,
+      place.right - place.left,
+      place.bottom - place.top,
       null_mut(),
       null_mut(),
       instance,
@@ -2364,13 +2610,15 @@ pub fn run_native() {
         0,
         0,
         0,
-        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
       );
-      if settings::pref(preferences::MOTION) != 1
+      if maximized {
+        ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+      } else if settings::pref(preferences::MOTION) != 1
         || settings::reduced()
         || AnimateWindow(hwnd, 110, AW_BLEND) == 0
       {
-        ShowWindow(hwnd, SW_SHOW);
+        ShowWindow(hwnd, SW_SHOWDEFAULT);
       }
       let edit = GetDlgItem(hwnd, 1);
       let mut msg: MSG = zeroed();
@@ -2442,12 +2690,7 @@ pub fn run_native() {
             }
             VK_TAB => {
               if msg.hwnd == edit {
-                let button = GetDlgItem(hwnd, 2);
-                SetFocus(if IsWindowVisible(button) != 0 {
-                  button
-                } else {
-                  hwnd
-                });
+                SetFocus(hwnd);
               } else {
                 focus_search(edit);
               }
@@ -2461,6 +2704,11 @@ pub fn run_native() {
       }
     }
     APP.with(|a| a.borrow_mut().take());
+    drop(guard);
+    if settings::restarting() {
+      placement::forget();
+      launch::reopen();
+    }
   }
 }
 
@@ -2487,12 +2735,27 @@ mod tests {
   }
   #[test]
   fn tab_bar_fits_before_toolbar() {
-    for width in [850, 950, 1012, 1190, 1920] {
+    for width in [super::MIN_WIDTH, 1012, 1190, 1280, 1920] {
       let entries = super::tabs(width).collect::<Vec<_>>();
       assert_eq!(entries.len(), 9);
       assert_eq!(entries[0].0, "Processes");
-      assert!(super::MARGIN + entries.iter().map(|(_, w)| w).sum::<i32>() <= width - 306);
+      assert!(super::MARGIN + entries.iter().map(|(_, w)| w).sum::<i32>() <= width - 372);
     }
+  }
+  #[test]
+  fn scroll_handles_follow_the_content() {
+    let mut t = super::Track {
+      area: [0, 100, 10, 200],
+      total: 100,
+      page: 20,
+      first: 0,
+    };
+    assert_eq!(t.grip(), Some((100, 40)));
+    t.first = 80;
+    assert_eq!(t.grip(), Some((260, 40)));
+    assert_eq!([t.at(0), t.at(180), t.at(900)], [0, 40, 80]);
+    t.total = 20;
+    assert_eq!(t.grip(), None);
   }
   #[test]
   fn filter_and_sort_within_groups() {

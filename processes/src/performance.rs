@@ -7,16 +7,34 @@ use std::{
 use windows_sys::Win32::System::{Performance::*, ProcessStatus::*, SystemInformation::*};
 mod hardware;
 
-pub const RAIL: i32 = 222;
-pub const DEVICE: i32 = 66;
-pub const START: i32 = STRIP + 8;
-pub const PLOT: i32 = 104;
-pub const CPU: u32 = 0x009de5;
-pub const MEMORY: u32 = 0x8464ff;
-pub const DISK: u32 = 0xd38a12;
-pub const NETWORK: u32 = 0x16a663;
-pub const GPU: u32 = 0xe54186;
-pub const EFFICIENCY: u32 = 0x4069ef;
+pub const RAIL: i32 = 251;
+pub const DEVICE: i32 = 74;
+pub const START: i32 = STRIP;
+pub const PLOT: i32 = 118;
+/// Height of the large chart, and of one reading under it.
+pub const MAIN: i32 = 200;
+pub const FIGURE: i32 = 58;
+pub const TABS: [(i32, &str); 3] = [(78, "Overview"), (66, "Details"), (90, "All devices")];
+/// A chart on screen, for hit tests.
+pub struct Plot {
+  pub area: [i32; 4],
+  pub device: usize,
+}
+/// How many readings of a device are shown large. A processor's others are per core.
+pub fn figures(d: &Reading) -> usize {
+  d.charts.len().min(if d.id == "cpu" { 3 } else { 9 })
+}
+/// The hardware facts, one per line.
+pub fn facts(d: &Reading) -> impl Iterator<Item = &str> {
+  let parts = d.details.iter().flat_map(|s| s.split("    "));
+  parts.map(str::trim).filter(|s| !s.is_empty())
+}
+pub const CPU: u32 = 0x0e8abf;
+pub const MEMORY: u32 = 0x6c52e3;
+pub const DISK: u32 = 0xc27a05;
+pub const NETWORK: u32 = 0x1f9d55;
+pub const GPU: u32 = 0xd6336c;
+pub const EFFICIENCY: u32 = 0x3b67d6;
 
 pub struct Reading {
   pub id: String,
@@ -552,7 +570,12 @@ pub struct Page {
   pub combined: bool,
   pub auto: bool,
   pub filter: usize,
-  pub hover: Option<(i32, i32)>,
+  pub detail: bool,
+  /// Left edge of the view tabs, or 0 while there are none.
+  pub tabs: std::cell::Cell<i32>,
+  pub plots: RefCell<Vec<Plot>>,
+  /// The chart and the sample under the pointer.
+  pub hover: Option<(usize, usize)>,
   pub traces: HashMap<String, VecDeque<(Instant, Vec<f32>)>>,
   pub search: String,
   hidden: HashSet<String>,
@@ -560,13 +583,6 @@ pub struct Page {
 }
 pub const PERIODS: [u64; 3] = [60, 120, 300];
 pub const FILTERS: [&str; 3] = ["All cores", "P-cores", "E-cores"];
-pub const BUTTONS: [(i32, &str); 5] = [
-  (275, "Switch between detail and overview"),
-  (216, "Change chart period"),
-  (157, "Change chart scale"),
-  (98, "Copy device details"),
-  (39, "Device options and core filters"),
-];
 
 impl Page {
   pub fn refresh(&mut self, frame: Frame, l: Layout) {
@@ -674,11 +690,47 @@ impl Page {
       .collect()
   }
   pub fn top(&self) -> i32 {
-    if self.combined {
-      START + 46
+    START + 60
+  }
+  /// Height of everything under the device's name.
+  pub fn height(&self, l: Layout) -> usize {
+    let grid = self.charts().len().div_ceil(self.columns(l)) as i32 * PLOT;
+    let Some(d) = self.selected_device().filter(|_| !self.combined) else {
+      return grid as usize;
+    };
+    let facts = facts(d).count() as i32 * 24;
+    let height = if self.detail {
+      grid + facts
     } else {
-      START + 184
-    }
+      MAIN + 82 + facts.max(figures(d).div_ceil(3) as i32 * FIGURE)
+    };
+    (height + 12) as usize
+  }
+  /// A device's readings as (age in seconds, value), newest first.
+  pub fn samples(&self, id: &str, chart: usize) -> impl Iterator<Item = (f64, f64)> + '_ {
+    let trace = self.traces.get(id);
+    let span = PERIODS[self.seconds] as f64 + 1.;
+    let end = trace.and_then(|t| t.back()).map(|t| t.0);
+    trace
+      .into_iter()
+      .flat_map(|t| t.iter().rev())
+      .filter_map(move |(at, values)| {
+        let age = end?.duration_since(*at).as_secs_f64();
+        Some((age, values.get(chart).map_or(f64::NAN, |&v| v as f64)))
+      })
+      .take_while(move |s| s.0 <= span)
+  }
+  /// The chart and the nearest sample at a point.
+  pub fn point(&self, x: i32, y: i32) -> Option<(usize, usize)> {
+    let plots = self.plots.borrow();
+    let i = plots.iter().position(|p| inside(p.area, x, y))?;
+    let [left, _, w, _] = plots[i].area;
+    let span = PERIODS[self.seconds] as f64;
+    let age = (left + w - 1 - x) as f64 * span / w as f64;
+    let id = &self.devices.get(plots[i].device)?.id;
+    let samples = self.samples(id, 0).enumerate();
+    let (n, _) = samples.min_by(|a, b| (a.1 .0 - age).abs().total_cmp(&(b.1 .0 - age).abs()))?;
+    Some((i, n))
   }
   pub fn clamp(&mut self, l: Layout) {
     let ids = self.visible().collect::<Vec<_>>();
@@ -687,17 +739,10 @@ impl Page {
       self.offset = 0;
     }
     self.first = self.first.min(ids.len().saturating_sub(Self::slots(l)));
-    let height = self.charts().len().div_ceil(self.columns(l)) * PLOT as usize
-      + if self.combined {
-        0
-      } else {
-        self
-          .selected_device()
-          .map_or(0, |d| d.details.len() * 24 + 12)
-      };
+    let height = self.height(l);
     self.offset = self
       .offset
-      .min(height.saturating_sub((l.height - FOOT - self.top()).max(0) as usize));
+      .min(height.saturating_sub((l.height - FOOT - self.top() - 2).max(0) as usize));
   }
   pub fn select(&mut self, index: usize) {
     self.selected = index;
@@ -752,6 +797,11 @@ impl Page {
     ] {
       AppendMenuW(m, MF_STRING, id, info::wide(label).as_ptr());
     }
+    let period = tools::sub(m, "Chart period");
+    for (i, label) in ["60 seconds", "2 minutes", "5 minutes"].iter().enumerate() {
+      tools::add(period, 20 + i, label, self.seconds == i);
+    }
+    tools::add(m, 30, "Automatic chart scale", self.auto);
     if cpu {
       AppendMenuW(m, MF_SEPARATOR, 0, null());
       for (i, label) in FILTERS.iter().enumerate() {
@@ -800,7 +850,11 @@ impl Page {
       10..=12 => {
         self.filter = cmd - 10;
         self.offset = 0;
+        self.combined = false;
+        self.detail = true;
       }
+      20..=22 => self.seconds = cmd - 20,
+      30 => self.auto = !self.auto,
       _ => {}
     }
     self.clamp(l);
@@ -814,38 +868,37 @@ impl Page {
       if let Some(index) = index {
         self.select(index);
       }
-    } else if self.combined && y >= self.top() && x >= RAIL + 10 && y < l.height - FOOT {
-      let col = ((x - RAIL - 10) * 2 / (l.width - RAIL - 20)).clamp(0, 1);
-      let pos = ((y - self.top() + self.offset as i32) / PLOT * 2 + col) as usize;
-      let index = self.visible().nth(pos);
-      if let Some(i) = index {
+    } else if self.combined && (self.top()..l.height - FOOT).contains(&y) {
+      let plots = self.plots.borrow();
+      let device = plots.iter().find(|p| {
+        let [left, top, w, h] = p.area;
+        inside([left, top - 23, w, h + 23], x, y)
+      });
+      if let Some(i) = device.map(|p| p.device) {
+        drop(plots);
         self.select(i);
+        let pos = self.visible().position(|n| n == i).unwrap_or_default();
         self.first = self
           .first
           .clamp((pos + 1).saturating_sub(Self::slots(l)), pos);
+        self.clamp(l);
       }
     }
     if context {
       return self.options(hwnd, l);
     }
-    if (36..STRIP).contains(&y) {
-      match BUTTONS
-        .iter()
-        .position(|(r, _)| (x - l.width + r).abs() <= 29)
-      {
-        Some(0) => {
-          self.combined = !self.combined;
+    let mut left = self.tabs.get();
+    if left > 0 && (START + 20..START + 51).contains(&y) {
+      for (i, (w, _)) in TABS.iter().enumerate() {
+        if (left..left + w).contains(&x) {
+          self.combined = i == 2;
+          self.detail = i == 1;
           self.offset = 0;
+          self.hover = None;
+          self.clamp(l);
         }
-        Some(1) => self.seconds = (self.seconds + 1) % PERIODS.len(),
-        Some(2) => self.auto = !self.auto,
-        Some(3) => return 5,
-        Some(4) => return self.options(hwnd, l),
-        _ => {}
+        left += w;
       }
-    }
-    if y >= l.height - FOOT && l.width - x < 155 {
-      return 6;
     }
     0
   }

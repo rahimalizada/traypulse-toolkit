@@ -5,7 +5,7 @@ use windows_sys::{core::w, Win32::System::Registry::*};
 pub const RELOAD: u32 = 0x8060;
 pub const RESTORE: u32 = RELOAD + 1;
 pub const OPTIONS: u32 = RELOAD + 2;
-pub const LANGUAGE: usize = 0;
+// Slot 0 held the language. It stays, so that saved settings and exports keep working.
 pub const THEME: usize = 1;
 pub const SIDE: usize = 2;
 pub const SCALE: usize = 3;
@@ -38,10 +38,10 @@ pub const SORT: usize = 28;
 pub const FACES: usize = SORT + 8;
 pub const COUNT: usize = FACES + 128;
 const LIMIT: [u8; FACES] = [
-  14, 2, 1, 7, 9, 4, 2, 2, 1, 5, 4, 2, 2, 7, 1, 2, 2, 3, 3, 1, 2, 2, 1, 3, 1, 1, 15, 255, 99, 1,
+  14, 2, 1, 7, 9, 5, 3, 2, 1, 5, 4, 2, 2, 7, 1, 2, 2, 3, 3, 1, 2, 2, 1, 3, 1, 1, 15, 255, 99, 1,
   20, 1, 20, 1, 20, 1,
 ];
-const PATH: *const u16 = w!("Software\\TrayPulse Toolkit");
+pub const PATH: *const u16 = w!("Software\\TrayPulse Toolkit");
 const NAME: *const u16 = w!("Preferences");
 const VERSION: u8 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +50,8 @@ impl Prefs {
   pub const fn defaults() -> Self {
     let mut a = [0; COUNT];
     a[SCALE] = 2;
-    a[SIZE] = 1;
-    a[CONNECTION] = 1;
+    a[SIZE] = 2;
+    a[INTERVAL] = 3;
     a[ELEVATE] = 1;
     Self(a)
   }

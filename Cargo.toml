@@ -42,6 +42,6 @@ strip = true
 embed-resource = "3.0.12"
 
 [workspace]
-members = ["processes", "processes/gpui"]
+members = ["processes"]
 default-members = [".", "processes"]
 resolver = "2"

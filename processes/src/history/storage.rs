@@ -1,11 +1,16 @@
 use super::*;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, ErrorKind, Read, Write};
+use std::io::{self, BufReader, ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 pub const MIB: u64 = 1 << 20;
-const MAX: usize = 256 * 1024;
-const HOUR: i64 = 3600;
+/// Largest block: ten frames with every process in them.
+const MAX: usize = 1024 * 1024;
+pub const HOUR: i64 = 60 * MINUTE;
+/// Readings written together. They share one list of names, which saves most of the space.
+pub const BLOCK: usize = 10;
+/// Last time a file may hold, in seconds.
+const LATEST: i64 = 32_503_680_000;
 pub fn default_root() -> PathBuf {
   PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
     .join("TrayPulse Toolkit")
@@ -83,7 +88,7 @@ impl Settings {
     )
   }
 }
-fn checksum(bytes: &[u8]) -> u32 {
+pub(super) fn checksum(bytes: &[u8]) -> u32 {
   bytes
     .iter()
     .fold(2166136261u32, |v, &b| (v ^ b as u32).wrapping_mul(16777619))
@@ -93,40 +98,84 @@ fn write_str(b: &mut Vec<u8>, s: &str) {
   b.extend((s.len() as u16).to_le_bytes());
   b.extend(s.as_bytes());
 }
-pub(super) fn packet(f: &Frame) -> io::Result<Vec<u8>> {
-  let mut b = Vec::with_capacity(4096);
-  b.extend(*b"TPH3");
-  b.extend([0; 8]);
+fn seal(out: &mut Vec<u8>, version: u8, body: &[u8]) -> io::Result<()> {
+  if body.len() > MAX {
+    return Err(io::Error::from(ErrorKind::InvalidData));
+  }
+  out.extend([b'T', b'P', b'H', version]);
+  out.extend((body.len() as u32).to_le_bytes());
+  out.extend(checksum(body).to_le_bytes());
+  out.extend(body);
+  Ok(())
+}
+/// A block of readings: their names and summary, then the readings themselves. Wide views
+/// read only the summary. A single frame is its own summary.
+pub(super) fn packet(frames: &[Frame], limit: usize) -> io::Result<Vec<u8>> {
+  let mut names: Vec<&str> = vec![];
+  let mut ids = HashMap::new();
+  let mut readings = vec![];
+  let mut summary = vec![];
+  let combined;
+  let whole = if let [single] = frames {
+    single
+  } else {
+    combined = combine(frames, limit);
+    &combined
+  };
+  let mut write = |b: &mut Vec<u8>, f| write_frame(b, f, &mut names, &mut ids);
+  if frames.len() > 1 {
+    for f in frames {
+      write(&mut readings, f)
+    }
+  }
+  write(&mut summary, whole);
+  let mut head = Vec::with_capacity(8192);
+  head.push(u8::from(frames.len() > 1));
+  head.extend((names.len() as u16).to_le_bytes());
+  for name in names {
+    write_str(&mut head, name)
+  }
+  head.extend(summary);
+  let mut out = Vec::with_capacity(head.len() + readings.len() + 24);
+  seal(&mut out, b'4', &head)?;
+  if !readings.is_empty() {
+    seal(&mut out, b'5', &readings)?
+  }
+  Ok(out)
+}
+fn write_frame<'a>(
+  b: &mut Vec<u8>,
+  f: &'a Frame,
+  names: &mut Vec<&'a str>,
+  ids: &mut HashMap<&'a str, u16>,
+) {
+  let mut id = |name| {
+    *ids.entry(name).or_insert_with(|| {
+      names.push(name);
+      names.len() as u16 - 1
+    })
+  };
   b.extend(f.at.to_le_bytes());
-  b.push(f.seconds);
-  b.push(f.flags);
+  b.extend([f.ticks, f.flags]);
   for v in f.core.iter().chain(&f.peaks) {
     b.extend(v.to_le_bytes())
   }
   b.extend((f.extra.len() as u16).to_le_bytes());
   for (name, v) in &f.extra {
-    write_str(&mut b, name);
+    b.extend(id(name).to_le_bytes());
     b.extend(v.to_le_bytes())
   }
   b.extend((f.rows.len() as u16).to_le_bytes());
   for r in &f.rows {
-    write_str(&mut b, &r.name);
+    b.extend(id(&r.name).to_le_bytes());
     b.extend(r.key.0.to_le_bytes());
     b.extend(r.key.1.to_le_bytes());
     b.extend(r.peak.to_le_bytes());
-    b.push(r.seconds);
+    b.push(r.ticks);
     for v in r.values {
       b.extend(v.to_le_bytes())
     }
   }
-  let n = b.len() - 12;
-  if n > MAX {
-    return Err(io::Error::from(ErrorKind::InvalidData));
-  }
-  let hash = checksum(&b[12..]);
-  b[4..8].copy_from_slice(&(n as u32).to_le_bytes());
-  b[8..12].copy_from_slice(&hash.to_le_bytes());
-  Ok(b)
 }
 struct Input<'a>(&'a [u8]);
 impl Input<'_> {
@@ -136,30 +185,59 @@ impl Input<'_> {
   fn count(&mut self) -> Option<usize> {
     Some(u16::from_le_bytes(self.take()?) as usize)
   }
-  fn text(&mut self) -> Option<String> {
+  fn text(&mut self) -> Option<Arc<str>> {
     let n = self.count()?;
     if n > 1024 {
       return None;
     }
-    Some(
-      std::str::from_utf8(self.0.split_off(..n)?)
-        .ok()?
-        .to_string(),
-    )
+    Some(std::str::from_utf8(self.0.split_off(..n)?).ok()?.into())
   }
   fn number(&mut self) -> Option<f32> {
     Some(f32::from_le_bytes(self.take()?))
   }
 }
-pub(super) fn decode(data: &[u8], version: u8) -> Option<Frame> {
+/// The frames in a packet, and whether readings with more detail follow it.
+/// Versions 1 to 3 hold one frame, timed in seconds. Version 4 holds a block's names and
+/// summary, version 5 its readings, which use those `names`.
+pub(super) fn decode(
+  data: &[u8],
+  version: u8,
+  names: &mut Vec<Arc<str>>,
+) -> Option<(Vec<Frame>, bool)> {
   let mut b = Input(data);
+  let mut more = false;
+  if version < b'5' {
+    names.clear();
+  }
+  if version == b'4' {
+    more = b.take::<1>()? != [0];
+    for _ in 0..b.count()? {
+      names.push(b.text()?)
+    }
+  }
+  let mut frames = vec![];
+  while !b.0.is_empty() {
+    frames.push(frame(&mut b, version, names)?)
+  }
+  Some((frames, more))
+}
+fn frame(b: &mut Input, version: u8, names: &[Arc<str>]) -> Option<Frame> {
+  let scale = if version >= b'4' { 1 } else { TICK };
+  let name = |b: &mut Input| {
+    if version >= b'4' {
+      names.get(b.count()?).cloned()
+    } else {
+      b.text()
+    }
+  };
   let at = i64::from_le_bytes(b.take()?);
-  let [seconds, flags] = b.take()?;
-  if !(1..=60).contains(&seconds) || !(0..=32_503_680_000).contains(&at) {
+  let [ticks, flags] = b.take()?;
+  let longest = MINUTE / scale;
+  if !(1..=longest).contains(&(ticks as i64)) || !(0..=LATEST * TICK / scale).contains(&at) {
     return None;
   }
-  let mut f = Frame::new(at);
-  f.seconds = seconds;
+  let mut f = Frame::new(at * scale);
+  f.ticks = ticks * scale as u8;
   f.flags = flags;
   for v in &mut f.core {
     *v = b.number()?
@@ -177,26 +255,22 @@ pub(super) fn decode(data: &[u8], version: u8) -> Option<Frame> {
     return None;
   }
   for _ in 0..n {
-    f.extra.push((b.text()?, b.number()?))
+    f.extra.push((name(b)?, b.number()?))
   }
   let n = b.count()?;
   if n > 512 {
     return None;
   }
+  f.rows.reserve_exact(n);
   for _ in 0..n {
-    let name = b.text()?;
+    let name = name(b)?;
     let key = (u32::from_le_bytes(b.take()?), i64::from_le_bytes(b.take()?));
-    let peak = if version == b'3' {
-      Some(b.number()?)
+    let (peak, duration) = if version >= b'3' {
+      (Some(b.number()?), b.take::<1>()?[0])
     } else {
-      None
+      (None, ticks)
     };
-    let duration = if version == b'3' {
-      b.take::<1>()?[0]
-    } else {
-      seconds
-    };
-    if duration == 0 || duration > seconds {
+    if duration == 0 || duration > ticks {
       return None;
     }
     let mut values = [0.; FIELDS];
@@ -208,14 +282,20 @@ pub(super) fn decode(data: &[u8], version: u8) -> Option<Frame> {
       key,
       values,
       peak: peak.unwrap_or(values[0]),
-      seconds: duration,
+      ticks: duration * scale as u8,
     })
   }
-  b.0.is_empty().then_some(f)
+  Some(f)
 }
-pub(super) fn scan(mut input: impl Read, mut visit: impl FnMut(Frame)) -> io::Result<bool> {
+/// Visit every reading, or only the summary of each block when `coarse`.
+pub(super) fn scan(
+  mut input: impl Read + Seek,
+  coarse: bool,
+  mut visit: impl FnMut(Frame),
+) -> io::Result<bool> {
   let mut bad = false;
   let mut payload = Vec::new();
+  let mut names = Vec::new();
   loop {
     let mut header = [0u8; 12];
     if input.read(&mut header[..1])? == 0 {
@@ -225,23 +305,30 @@ pub(super) fn scan(mut input: impl Read, mut visit: impl FnMut(Frame)) -> io::Re
       return Ok(true);
     }
     let n = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+    let version = header[3];
     if &header[..3] != b"TPH" || n > MAX {
       return Ok(true);
+    }
+    if coarse && version == b'5' {
+      input.seek_relative(n as i64)?;
+      continue;
     }
     payload.resize(n, 0);
     if input.read_exact(&mut payload).is_err() {
       return Ok(true);
     }
-    if !matches!(header[3], b'1' | b'2' | b'3')
+    if !matches!(version, b'1'..=b'5')
       || checksum(&payload) != u32::from_le_bytes(header[8..].try_into().unwrap())
     {
+      // Readings must not take the names of an earlier block.
+      names.clear();
       bad = true;
       continue;
     }
-    if let Some(f) = decode(&payload, header[3]) {
-      visit(f)
-    } else {
-      bad = true
+    match decode(&payload, version, &mut names) {
+      Some((frames, more)) if coarse || !more => frames.into_iter().for_each(&mut visit),
+      Some(_) => {}
+      None => bad = true,
     }
   }
   Ok(bad)
@@ -300,12 +387,14 @@ impl Archive {
       {
         continue;
       }
+      // File names give the hour in seconds.
       let Ok(hour) = start.parse::<i64>() else {
         continue;
       };
-      if !(0..=32_503_680_000).contains(&hour) || hour % HOUR != 0 {
+      if !(0..=LATEST).contains(&hour) || hour % 3600 != 0 {
         continue;
       }
+      let hour = hour * TICK;
       let size = entry.metadata()?.len();
       a.size += size;
       a.files.push(Segment {
@@ -343,7 +432,7 @@ impl Archive {
     let days = self.config.days;
     for i in (0..self.files.len()).rev() {
       let f = &self.files[i];
-      if f.hour + HOUR <= at - 86400 * if f.watch { days.min(7) } else { days } {
+      if f.hour + HOUR <= at - DAY * if f.watch { days.min(7) } else { days } {
         self.remove(i)?
       }
     }
@@ -365,12 +454,14 @@ impl Archive {
     }
     Ok(())
   }
-  pub fn append(&mut self, f: &Frame, watch: bool) -> io::Result<()> {
-    let bytes = packet(f)?;
+  /// Add readings from one hour.
+  pub fn append(&mut self, frames: &[Frame], watch: bool) -> io::Result<()> {
+    let at = frames[0].at;
+    let bytes = packet(frames, if watch { 512 } else { self.config.limit })?;
     let n = bytes.len() as u64;
-    self.prune(f.at, n, watch)?;
+    self.prune(at, n, watch)?;
     let slot = watch as usize;
-    let hour = f.at / HOUR * HOUR;
+    let hour = at / HOUR * HOUR;
     let idx = self.files.iter().rposition(|v| {
       v.hour == hour && self.active[slot].as_ref() == Some(&v.path) && v.size + n <= 4 * MIB
     });
@@ -382,8 +473,9 @@ impl Archive {
     } else {
       fs::create_dir_all(&self.config.root)?;
       let path = self.config.root.join(format!(
-        "{}-{hour}-{}.tph",
+        "{}-{}-{}.tph",
         if watch { "watch" } else { "system" },
+        hour / TICK,
         info::now()
       ));
       let file = File::create_new(&path)?;
@@ -409,7 +501,14 @@ impl Archive {
     self.size += n;
     Ok(())
   }
-  pub fn read(&self, start: i64, end: i64, watch: bool, mut visit: impl FnMut(Frame)) -> bool {
+  pub fn read(
+    &self,
+    start: i64,
+    end: i64,
+    watch: bool,
+    coarse: bool,
+    mut visit: impl FnMut(Frame),
+  ) -> bool {
     let mut bad = false;
     for f in &self.files {
       if f.watch != watch || f.hour > end || f.hour + HOUR <= start {
@@ -419,7 +518,7 @@ impl Archive {
         bad = true;
         continue;
       };
-      bad |= scan(BufReader::with_capacity(65536, file), |frame| {
+      bad |= scan(BufReader::with_capacity(65536, file), coarse, |frame| {
         if frame.at >= start && frame.at <= end {
           visit(frame)
         }
@@ -429,7 +528,7 @@ impl Archive {
     bad
   }
   pub fn compact(&mut self, now: i64) -> io::Result<()> {
-    let cutoff = now - 86400 * self.config.precision;
+    let cutoff = now - DAY * self.config.precision;
     let Some(seg) = self
       .files
       .iter()
@@ -456,12 +555,12 @@ impl Archive {
     }
     let mut batch = Vec::new();
     let mut out = Vec::new();
-    let bad = scan(BufReader::new(File::open(&seg.path)?), |f| {
+    let bad = scan(BufReader::new(File::open(&seg.path)?), true, |f| {
       if !batch.is_empty()
-        && (batch.len() >= 60
+        && (batch.len() as i64 >= MINUTE
           || batch
             .first()
-            .is_some_and(|b: &Frame| f.at / 60 != b.at / 60)
+            .is_some_and(|b: &Frame| f.at / MINUTE != b.at / MINUTE)
           || f.flags & GAP != 0)
       {
         out.push(combine(&batch, self.config.limit));
@@ -477,7 +576,7 @@ impl Archive {
     }
     let mut bytes = Vec::new();
     for f in out {
-      bytes.extend(packet(&f)?)
+      bytes.extend(packet(&[f], 0)?)
     }
     if self.size + bytes.len() as u64 > self.config.quota {
       return Ok(());
@@ -492,7 +591,7 @@ impl Archive {
     fs::rename(&path, &seg.path)?;
     let dest = seg.path.with_file_name(format!(
       "system-{}-0{}.tph",
-      seg.hour,
+      seg.hour / TICK,
       seg
         .path
         .file_stem()

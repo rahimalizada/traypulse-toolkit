@@ -490,16 +490,13 @@ impl Tile {
         ink,
         DT_LEFT,
       );
+      let version = format!("v{}", about::version());
       label(
         px(54),
         px(29),
         px(275),
         px(20),
-        if s.paused {
-          "Updates paused"
-        } else {
-          concat!("v", env!("CARGO_PKG_VERSION"))
-        },
+        if s.paused { "Updates paused" } else { &version },
         0x806858,
         DT_LEFT,
       );

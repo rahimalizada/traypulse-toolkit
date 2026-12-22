@@ -1,4 +1,4 @@
-//! Only the companion may request elevation, and only after a denied counter.
+//! Only the companion may request elevation: after a denied counter, or from its menu.
 use super::*;
 use std::os::windows::ffi::OsStrExt;
 use windows_sys::Win32::{
@@ -6,8 +6,6 @@ use windows_sys::Win32::{
   System::Threading::{GetCurrentProcess, OpenProcessToken},
   UI::Shell::ShellExecuteW,
 };
-
-pub const KIT_TITLE: &str = "TrayPulse Toolkit — Processes (GPUI Kit)";
 
 pub(crate) fn elevated() -> Option<bool> {
   unsafe {
@@ -32,17 +30,9 @@ pub(crate) fn elevated() -> Option<bool> {
 pub struct Instance {
   _guard: info::Handle,
 }
-pub fn start(kit: bool) -> Option<Instance> {
-  let name = if kit {
-    "TrayPulseProcessesKit"
-  } else {
-    "TrayPulseProcesses"
-  };
-  let title = if kit {
-    KIT_TITLE
-  } else {
-    "TrayPulse Toolkit — Processes"
-  };
+pub fn start() -> Option<Instance> {
+  let name = "TrayPulseProcesses";
+  let title = "TrayPulse Toolkit — Processes";
   let admin = elevated() == Some(true);
   let suffix = if admin { ".Admin" } else { "" };
   let guard = info::wide(&format!("Local\\{name}{suffix}"));
@@ -55,19 +45,17 @@ pub fn start(kit: bool) -> Option<Instance> {
         CloseHandle(handle);
       }
       if !hwnd.is_null() {
-        if IsIconic(hwnd) != 0 || (!kit && IsWindowVisible(hwnd) == 0) {
+        if IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 {
           ShowWindowAsync(hwnd, SW_RESTORE);
         }
-        if !kit {
-          if let Some(page) = match std::env::args().nth(1).as_deref() {
-            Some("--components") => Some(6),
-            Some("--settings") => Some(7),
-            _ => None,
-          } {
-            PostMessageW(hwnd, super::preferences::OPTIONS, page, 0);
-          } else {
-            PostMessageW(hwnd, super::preferences::RESTORE, 0, 0);
-          }
+        if let Some(page) = match std::env::args().nth(1).as_deref() {
+          Some("--components") => Some(6),
+          Some("--settings") => Some(7),
+          _ => None,
+        } {
+          PostMessageW(hwnd, super::preferences::OPTIONS, page, 0);
+        } else {
+          PostMessageW(hwnd, super::preferences::RESTORE, 0, 0);
         }
         SetForegroundWindow(hwnd);
       }
@@ -76,6 +64,33 @@ pub fn start(kit: bool) -> Option<Instance> {
     Some(Instance {
       _guard: info::Handle(handle),
     })
+  }
+}
+
+/// Open a fresh window. Call it once this one is gone and its `Instance` released.
+pub fn reopen() {
+  if let Ok(exe) = std::env::current_exe() {
+    let kept = std::env::args().filter(|arg| arg == "--standard");
+    let _ = std::process::Command::new(exe).args(kept).spawn();
+  }
+}
+
+/// Asks Windows to open an administrator copy. False when the user declines.
+pub(crate) fn elevate() -> bool {
+  let Ok(exe) = std::env::current_exe() else {
+    return false;
+  };
+  let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+  unsafe {
+    ShellExecuteW(
+      GetActiveWindow(),
+      w!("runas"),
+      path.as_ptr(),
+      w!("--elevated-restart"),
+      null(),
+      SW_SHOWNORMAL,
+    ) as isize
+      > 32
   }
 }
 
@@ -107,21 +122,7 @@ impl Elevation {
       {
         return false;
       }
-      let Ok(exe) = std::env::current_exe() else {
-        return false;
-      };
-      let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
-      unsafe {
-        ShellExecuteW(
-          GetActiveWindow(),
-          w!("runas"),
-          path.as_ptr(),
-          w!("--elevated-restart"),
-          null(),
-          SW_SHOWNORMAL,
-        ) as isize
-          > 32
-      }
+      elevate()
     })
   }
 }

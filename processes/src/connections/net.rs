@@ -105,15 +105,13 @@ fn table(buffer: &mut Vec<u64>, kind: usize, rows: &mut Vec<Endpoint>) -> Result
 fn resolve(pid: u32, name: String) -> App {
   let path = sample::path(pid).unwrap_or_default();
   let mut label = name.clone();
-  let icon = if path.is_empty() || path.starts_with(r"\\") {
-    None
-  } else {
+  let icon = sample::program_icon(&name, &path);
+  if !path.is_empty() && !path.starts_with(r"\\") {
     let [description, _, _] = info::version(&path);
     if !description.is_empty() {
       label = description
     }
-    Some(sample::extract_icon(&path))
-  };
+  }
   App {
     group: if path.is_empty() {
       name.to_lowercase()

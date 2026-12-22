@@ -653,9 +653,9 @@ mod tests {
   fn compact_apps_keep_children_and_total_memory() {
     let mut v = fixture();
     v.browser.mode = 0;
-    for i in 0..2 {
-      v.sample.rows[i].image = "C:\\app.exe".into();
-      v.sample.rows[i].memory = 10.;
+    for row in &mut v.sample.rows[..2] {
+      row.image = "C:\\app.exe".into();
+      row.memory = 10.;
     }
     v.sample.rows[0].app = true;
     v.rebuild();

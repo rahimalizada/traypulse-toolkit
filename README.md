@@ -26,23 +26,12 @@ The installer, Store package and portable zips include `traypulse-processes.exe`
 It uses native Windows controls and pauses sampling while minimized.
 Closing the window exits the companion and leaves the tray app running.
 
-Win32 is the default. For the optional GPUI Kit window, build both packages
-from the repository root on Windows with the Windows SDK shader compiler
-available.
+The first start shows a welcome page with three choices (theme, start with
+Windows, close to tray) and a few tips. **About → Welcome page** shows it again.
 
-```powershell
-cargo build --release --locked
-cargo build --release --locked -p traypulse-processes-gpui
-```
-
-Keep `traypulse-processes-gpui.exe` beside the tray executable. Right-click
-the tray icon and choose **Processes · GPUI Kit** or **Processes · Win32**.
-Left-click remembers that choice and falls back to Win32 if GPUI is absent.
-Both windows share saved columns, focus lists, process data and actions.
-The default build, installers and Store package remain Win32-only.
-
-Both windows open on **Processes**. Win32 also has **Performance**, **Services**, **Startup**, **Connections**, **History**, **Components** and **Settings** tabs.
-The other tabs are disabled. Click **Processes** to choose Apps, Tree, List or Users.
+The window opens on **Processes**, with **Performance**, **Services**, **Startup**,
+**Connections**, **History**, **Components**, **Settings** and **About** tabs.
+Click **Processes** to choose Apps, Tree, List or Users.
 The first three toolbar buttons switch directly between Apps, Tree and
 List. The fourth opens Columns. The three-dot button opens Tools.
 
@@ -68,6 +57,11 @@ copying rows or exporting CSV.
 Drop a file or folder to check owners reported by Windows Restart Manager.
 Folder checks cover up to 256 files at the top level. Retry repeats the check.
 The three-dot menu opens Task Manager, Resource Monitor and Task Scheduler.
+**Run new task…** there starts a program, folder, document or web address,
+as administrator if you choose. **Restart Explorer…** asks first, then restarts
+the taskbar and desktop. Open folder windows may close.
+**Restart as administrator** reopens the window with administrator rights after
+the Windows prompt. A running recording stops. The tray app keeps normal rights.
 Growth alerts are local hints based on repeated increases or prolonged idle
 time with a missing parent. They never change a process automatically.
 The charts keep the latest 60 readings in memory. Disk and network charts
@@ -157,7 +151,7 @@ Windows may require administrator rights for changes affecting other users.
 ## Connections (Win32)
 
 Connections shows local and remote addresses, ports, protocol, status and
-the owning process. It refreshes every two seconds while visible. Space
+the owning process. It refreshes every second while visible. Space
 pauses updates and F5 refreshes immediately.
 
 Search for an exact port or process ID, a process name, address or note.
@@ -206,13 +200,17 @@ Folder changes leave previous files in place. Recordings contain process
 names, IDs and start times. Observations also store the executable path.
 Choose a private local folder.
 
-One-second samples are retained in memory for up to ten minutes, capped at
-6 MiB per stream. Five-second frames store averages, peaks and up to 20
-busy processes by default. Missing readings display a dash. A stopped or
-interrupted interval may have partial frames. Default retention is 30 days
-and 2 GiB, with minute compaction after seven days. Observations have a
-seven-day, 32 MiB sublimit. Retention evicts whole file segments. Queries
-limit chart resolution and report incomplete results after 2,048 instances.
+A reading is taken every 500 ms and every one is saved, in groups of ten
+behind a five-second summary with averages and peaks. Short ranges show each
+reading and long ranges use the summaries. Up to ten minutes stay in memory,
+capped at 6 MiB per stream. Each reading holds up to 20 busy processes by
+default. Missing readings display a dash. A stopped or interrupted interval
+may have a partial group. Default retention is 30 days and 2 GiB, whichever
+comes first, with minute compaction after seven days. On a busy PC, 2 GiB
+holds about five days. Observations have a seven-day, 32 MiB sublimit.
+Retention evicts whole file segments. Queries limit chart resolution and
+report incomplete results after 2,048 instances. Recordings from earlier
+releases stay readable. Earlier releases cannot read new recordings.
 
 ## Components (Win32)
 
@@ -247,10 +245,10 @@ Press **Ctrl+8** or run `traypulse-processes.exe --settings`. Ctrl+1 through
 Ctrl+8 switch pages. Search with Ctrl+F, use Tab and the arrow keys to move
 between settings, and press Enter to choose. F1 shows keyboard help.
 
-- Choose the language for navigation and Settings labels, regional date and
-  time formats, byte units, theme, accent, interface size and installed fonts.
-  Some descriptions, dialogs and other pages remain in English. Windows
-  controls high contrast, graphics adapter selection and backdrop availability.
+- Choose regional date and time formats, byte units, theme, accent, interface
+  size and installed fonts. The automatic date format follows the Windows region
+  settings. TrayPulse is in English only. Windows controls high contrast,
+  graphics adapter selection and backdrop availability.
 - Choose the startup page, tray return behavior and refresh rates. The global
   shortcut and optional close-to-tray mode use the matching tray executable.
   The default closes the companion and releases its resources. A hidden
@@ -263,9 +261,16 @@ between settings, and press Enter to choose. F1 shows keyboard help.
   file before asking to replace portable preferences. Sign-in registration,
   privilege requests, global shortcuts, tray icon configuration, process
   lists, history, notes and rules stay local. Resetting Settings keeps sign-in
-  registration, Components, saved column layouts and history.
-- **Data and history** and **Rules** open the existing History controls.
-  AI access remains off. Updates opens the project releases page on demand.
+  registration, Components, saved column layouts, history and rules.
+- **Rules** set a program's priority or efficiency mode each time it starts.
+  Choose **Add…** and pick the program's file, or right-click a process and
+  choose **Rule for this program**. A rule covers every program with that file
+  name. The tray app applies rules within about a second, also when this window
+  is closed. It checks for new programs only while a rule is on. Windows can
+  refuse protected programs and programs running as administrator. Pausing or
+  deleting a rule leaves running programs as they are until they restart.
+- **Data and history** opens the History controls.
+  **Updates** opens the project releases page on demand.
 
 ## Keep monitor on
 
@@ -539,9 +544,9 @@ or change `MEM_GUID` and `CPU_GUID` in
 
 ## Privacy
 
-TrayPulse Toolkit collects no data. It reads your PC's total CPU and memory usage,
-its battery state and its power settings, saves only its own settings on your PC,
-writes no files and never connects to the internet. This applies to every version:
+TrayPulse Toolkit collects no data and never connects to the internet. What it
+reads stays on your PC: its settings, column layouts and, only if you start
+recording, History files with program names. This applies to every version:
 the installer, the portable exe and TrayPulse Toolkit from the Microsoft Store. The
 full policy is in [PRIVACY.md](PRIVACY.md).
 

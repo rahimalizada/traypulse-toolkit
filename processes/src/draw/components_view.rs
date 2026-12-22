@@ -1,118 +1,110 @@
 use super::*;
 use components::*;
+use settings::{CARD, CARDS, NAV_STEP};
 impl Painter {
-  pub(super) unsafe fn components_view(&self, out: HDC, l: Layout, v: &View, p: &Page) {
-    self.copy(out, 0, 0, l.width + 1, STRIP);
+  pub(super) unsafe fn components_view(&self, l: Layout, v: &View, p: &Page) {
     let c = self.colors;
+    self.tools(l, &[PICK, MORE]);
+    let (edge, side, w) = settings::Page::bounds(l);
+    let x = edge + side + 32;
     let slots = Page::slots(l);
-    let end = l.height - FOOT;
-    let mut y = STRIP;
-    while y < end {
-      let h = (end - y).min(96);
-      self.fill(0, 0, l.width + 1, h + 1, c.base);
-      self.fill(10, 0, 190, h + 1, c.panel);
-      self.copy(out, 0, y, l.width + 1, h);
-      y += h;
-    }
     for (i, name) in SECTIONS.iter().enumerate() {
+      self.at(NAV_TOP + i as i32 * NAV_STEP);
       let active = i == p.section;
-      self.fill(10, 0, 190, 43, c.panel);
       if active {
-        self.tile([16, 2, 178, 38], 7, c.selected, c.selected);
-        self.tile([16, 11, 3, 20], 3, 0x1684ef, 0x1684ef)
+        self.tile([edge, 0, side, NAV_STEP - 3], 10, c.panel, c.line);
+        self.mark(edge, 17);
       }
-      self.text(
+      let color = if active { c.text } else { c.muted };
+      self.glyph(
         ["\u{e7f4}", "\u{e7f8}", "\u{e90e}", "\u{e7ba}", "\u{e823}"][i],
-        [22, 0, 32, 42],
-        5,
-        if active { 0x1684ef } else { c.muted },
-        DT_CENTER,
+        [edge + 8, 0, 26, NAV_STEP - 3],
+        color,
       );
-      self.text(name, [56, 0, 137, 42], 0, c.text, DT_LEFT);
-      self.copy(out, 10, 81 + i as i32 * 42, 190, 42);
+      self.text(
+        name,
+        [edge + 39, 0, side - 44, NAV_STEP - 3],
+        BODY,
+        color,
+        DT_LEFT,
+      );
     }
-    let w = l.width;
-    self.fill(210, 0, w - 210, 63, c.base);
-    self.text(SECTIONS[p.section], [221, 0, 290, 60], 2, c.text, DT_LEFT);
-    let hint = if p.section == 4 {
+    self.at(STRIP);
+    self.text(
+      SECTIONS[p.section],
+      [x, 4, 290, 32],
+      STRONG,
+      c.text,
+      DT_LEFT,
+    );
+    let range;
+    let hint = if !p.status.is_empty() {
+      p.status
+    } else if tray().is_null() {
+      "Tray offline · settings apply at next tray launch"
+    } else if !compatible(tray()) {
+      "Older tray running · restart with the matching Win32 release"
+    } else if p.section == 4 {
       "Lookout · planned"
     } else if p.rows.is_empty() {
       "No matching settings"
     } else if p.rows.len() > slots {
-      &format!(
-        "{}–{} of {}    ↑ ↓",
+      range = format!(
+        "{}–{} of {}",
         p.first + 1,
         (p.first + slots).min(p.rows.len()),
         p.rows.len()
-      )
+      );
+      &range
     } else {
       "Changes save automatically"
     };
-    self.text(hint, [w - 336, 0, 310, 60], 0, c.muted, DT_RIGHT);
-    self.copy(out, 210, STRIP, w - 210, 130 - STRIP);
+    self.text(hint, [x + w - 420, 4, 420, 32], BODY, c.dim, DT_RIGHT);
+    let right = x + w - 17;
     for (j, r) in p.rows.iter().skip(p.first).take(slots).enumerate() {
+      self.at(CARDS + j as i32 * CARD);
       let active = p.focus == j + p.first;
-      self.fill(210, 0, w - 210, 55, c.base);
-      self.tile(
-        [211, 1, w - 224, 51],
-        7,
-        c.panel,
-        if active { 0x1684ef } else { c.line },
-      );
-      self.text(r.title, [230, 4, w - 484, 23], 0, c.text, DT_LEFT);
-      self.text(r.hint, [230, 25, w - 440, 21], 1, c.muted, DT_LEFT);
+      let border = if active { c.accent } else { c.line };
+      self.tile([x, 0, w, CARD - 4], 12, c.panel, border);
+      self.text(r.title, [x + 17, 12, w - 330, 22], BODY, c.text, DT_LEFT);
+      self.text(r.hint, [x + 17, 33, w - 250, 20], SMALL, c.muted, DT_LEFT);
       let label = r.label(&p.c);
       if (config::HIGH..config::DESK).contains(&r.key) {
         let i = (r.key - config::HIGH) / 2;
         self.text(
           &value(i, p.data[i], true),
-          [w - 330, 0, 97, 52],
-          0,
+          [right - 290, 0, 100, CARD - 4],
+          BODY,
           c.muted,
           DT_RIGHT,
         );
       }
       if label == "On" || (label == "Off" && r.choices.is_empty()) {
-        let on = label == "On";
-        let bg = if on { 0x137adc } else { c.line };
-        self.tile([w - 74, 16, 40, 21], 20, bg, bg);
-        self.tile(
-          [w - if on { 53 } else { 71 }, 19, 15, 15],
-          15,
-          0xffffff,
-          0xffffff,
-        )
-      } else {
-        self.tile([w - 211, 11, 179, 31], 6, c.base, c.line);
-        self.text(&label, [w - 208, 11, 152, 31], 0, c.text, DT_CENTER);
         self.text(
-          if r.key >= config::COUNT {
-            "\u{e76c}"
-          } else {
-            "\u{e70d}"
-          },
-          [w - 61, 11, 27, 31],
-          5,
+          &label,
+          [right - 80, 0, 42, CARD - 4],
+          BODY,
           c.muted,
-          DT_CENTER,
-        )
-      }
-      self.copy(out, 210, 130 + j as i32 * 54, w - 210, 54);
-    }
-    self.list_footer(
-      out,
-      l,
-      v,
-      if !p.status.is_empty() {
-        p.status
-      } else if tray().is_null() {
-        "Tray offline · settings apply at next tray launch"
-      } else if !compatible(tray()) {
-        "Older tray running · restart with the matching Win32 release"
+          DT_RIGHT,
+        );
+        self.switch(right - 30, 25, label == "On", true);
       } else {
-        "Tray running · ← → sections    ↑ ↓ settings    Enter to change"
-      },
-      "Components",
-    )
+        self.picker(&label, [right - 172, 172], r.key >= config::COUNT);
+      }
+    }
+    self.footer(l, v, &services::system_status(), v.cadence(), "");
+  }
+  /// The dropdown or "open" box at the right of a settings card.
+  pub(super) unsafe fn picker(&self, label: &str, [x, w]: [i32; 2], opens: bool) {
+    let c = self.colors;
+    self.tile([x, 17, w, 32], 9, c.field, c.line);
+    self.text(label, [x + 12, 17, w - 42, 32], BODY, c.text, DT_LEFT);
+    self.text(
+      if opens { NEXT } else { DOWN },
+      [x + w - 28, 17, 22, 32],
+      TINY,
+      c.muted,
+      DT_CENTER,
+    );
   }
 }

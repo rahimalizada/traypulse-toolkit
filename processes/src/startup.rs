@@ -10,8 +10,8 @@ mod catalog;
 mod classic;
 pub const COLUMNS: [&str; 5] = ["Name", "Publisher", "Status", "Location", "Command"];
 pub const BUTTONS: [(i32, &str, &str); 2] = [
-  (56, "\u{e81d}", "Open file location"),
-  (25, "\u{e712}", "More startup actions"),
+  (69, "\u{e81d}", "Open file location"),
+  (29, "\u{e712}", "More startup actions"),
 ];
 #[derive(Clone, PartialEq)]
 enum Source {
@@ -519,21 +519,6 @@ impl Page {
 }
 
 impl Window {
-  pub(super) unsafe fn startup_bar(&mut self) {
-    let p = self.startup.as_mut().unwrap();
-    let slots = Page::slots(self.layout);
-    p.first = p.first.min(p.visible.len().saturating_sub(slots));
-    let si = SCROLLINFO {
-      cbSize: size_of::<SCROLLINFO>() as u32,
-      fMask: SIF_PAGE | SIF_RANGE | SIF_POS | SIF_DISABLENOSCROLL,
-      nMax: p.visible.len().saturating_sub(1) as i32,
-      nPage: slots as u32,
-      nPos: p.first as i32,
-      ..zeroed()
-    };
-    SendMessageW(self.bar, SBM_SETSCROLLINFO, 1, &si as *const _ as isize);
-  }
-
   pub(super) unsafe fn startup_action(&mut self, hwnd: HWND, id: usize) {
     let page = self.startup.as_mut().unwrap();
     if !page.enabled(id) {
@@ -634,10 +619,10 @@ impl Window {
     let page = self.startup.as_mut().unwrap();
     let edges = page.edges(l);
     let mut id = 0;
-    if (36..STRIP).contains(&y) {
+    if (TITLE_BAR..STRIP).contains(&y) {
       id = BUTTONS
         .iter()
-        .position(|(r, _, _)| (x - l.width + r).abs() <= 14)
+        .position(|(r, _, _)| (x - l.width + r).abs() <= 16)
         .map_or(0, |i| i + 1);
     } else if (STRIP..LIST).contains(&y) {
       if right {
@@ -650,7 +635,7 @@ impl Window {
           page.drag = Some((i - 1, x, edges[i] - edges[i - 1]));
           SetCapture(hwnd);
         }
-      } else if (edges[4] - 26..edges[4]).contains(&x) {
+      } else if (edges[4] - 28..edges[4]).contains(&x) {
         id = page.menu(hwnd, 1);
       } else if let Some(i) = (0..5).find(|&i| x >= edges[i] && x < edges[i + 1]) {
         page.desc = page.sort == i && !page.desc;
@@ -664,7 +649,7 @@ impl Window {
         page.choose(pos, l);
         if double {
           id = 1;
-        } else if !right && (edges[2] + 5..edges[2] + 40).contains(&x) {
+        } else if !right && (edges[2] + 6..edges[2] + 42).contains(&x) {
           id = 3;
         }
       } else {
@@ -675,9 +660,6 @@ impl Window {
       }
     } else if y >= l.height - FOOT - SUMMARY && y < l.height - FOOT && page.filter != 0 {
       id = 20;
-    } else if y >= l.height - FOOT && l.width - x < 200 {
-      self.perf_action(hwnd, 6);
-      return;
     }
     self.update(hwnd);
     if id != 0 {
@@ -695,15 +677,6 @@ impl Window {
       SB_LINEDOWN => p.first + 1,
       SB_PAGEUP => p.first.saturating_sub(slots),
       SB_PAGEDOWN => p.first + slots,
-      SB_THUMBPOSITION | SB_THUMBTRACK => {
-        let mut info = SCROLLINFO {
-          cbSize: size_of::<SCROLLINFO>() as u32,
-          fMask: SIF_TRACKPOS,
-          ..zeroed()
-        };
-        SendMessageW(self.bar, SBM_GETSCROLLINFO, 0, &mut info as *mut _ as isize);
-        info.nTrackPos.max(0) as usize
-      }
       _ => p.first.saturating_add_signed(delta),
     };
     self.update(hwnd);

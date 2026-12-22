@@ -80,7 +80,7 @@ impl Trace {
   pub fn start() -> Result<Self, u32> {
     unsafe {
       let mut p: Properties = zeroed();
-      // Simultaneous Win32 and GPUI windows must not control each other's sessions.
+      // Simultaneous windows, elevated and not, must not control each other's sessions.
       let pid = std::process::id();
       let mut name = info::wide(&format!("TrayPulse.Processes.Activity.{pid}"));
       p.raw.Wnode.BufferSize = size_of::<Properties>() as u32;

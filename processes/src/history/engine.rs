@@ -1,15 +1,15 @@
 use super::*;
 use std::{fs, io};
-use storage::Archive;
+use storage::{Archive, BLOCK, HOUR};
 fn val(n: Option<f64>) -> f32 {
   n.map_or(NA, |v| v as f32)
 }
 fn task(p: &Process) -> Task {
   let a = &p.activity;
   Task {
-    name: p.name.clone(),
+    name: p.name.as_str().into(),
     peak: p.cpu as f32,
-    seconds: 1,
+    ticks: 1,
     key: p.key(),
     values: [
       p.cpu as f32,
@@ -54,7 +54,7 @@ fn system(at: i64, s: &Sample, perf: Option<&performance::Frame>, limit: usize) 
           break;
         }
         f.extra.push((
-          format!("{} · {} [{}]", d.name, c.name, c.unit),
+          format!("{} · {} [{}]", d.name, c.name, c.unit).into(),
           val(c.value),
         ));
       }
@@ -81,16 +81,13 @@ impl Stream {
     if self.batch.is_empty() {
       return Ok(());
     }
-    let mut f = combine(&self.batch, if watch { 512 } else { a.config.limit });
-    if f.seconds < 5 {
-      f.flags |= PARTIAL
-    }
+    let saved = a.append(&self.batch, watch);
     self.batch.clear();
-    a.append(&f, watch)
+    saved
   }
   fn push(&mut self, mut f: Frame, a: &mut Archive, watch: bool) -> io::Result<()> {
     if let Some(last) = self.recent.back().map(|f| f.at) {
-      if f.at <= last || f.at - last > 2 {
+      if f.at <= last || f.at - last > 2 * TICK {
         self.flush(a, watch)?;
         f.flags |= GAP;
         if f.at <= last {
@@ -102,26 +99,38 @@ impl Stream {
     } else {
       f.flags |= GAP
     }
+    // Device names rarely change, so readings share them.
+    if let Some(last) = self.recent.back() {
+      for (new, old) in f.extra.iter_mut().zip(&last.extra) {
+        if new.0 == old.0 {
+          new.0 = old.0.clone()
+        }
+      }
+    }
+    // A file holds one hour, so a batch must not cross into the next one.
+    if self
+      .batch
+      .first()
+      .is_some_and(|b| b.at / HOUR != f.at / HOUR)
+    {
+      self.flush(a, watch)?
+    }
     self.batch.push(f.clone());
     let cost = |p: &Frame| {
       size_of::<Frame>()
-        + p
-          .extra
-          .iter()
-          .map(|(k, _)| k.capacity() + 40)
-          .sum::<usize>()
+        + p.extra.len() * size_of::<(Arc<str>, f32)>()
         + p
           .rows
           .iter()
-          .map(|r| r.name.capacity() + size_of::<Task>())
+          .map(|r| r.name.len() + size_of::<Task>())
           .sum::<usize>()
     };
     self.bytes += cost(&f);
     self.recent.push_back(f);
-    while self.recent.len() > 600 || self.bytes > 6 * 1024 * 1024 {
+    while self.recent.len() as i64 > 10 * MINUTE || self.bytes > 6 * 1024 * 1024 {
       self.bytes -= cost(&self.recent.pop_front().unwrap())
     }
-    if self.batch.len() == 5 {
+    if self.batch.len() == BLOCK {
       self.flush(a, watch)?
     }
     Ok(())
@@ -248,7 +257,7 @@ impl Engine {
     }
     // Timestamp the scheduled sample before opening any slow hardware counters.
     let at = now();
-    self.next = Instant::now() + Duration::from_secs(1);
+    self.next = Instant::now() + Duration::from_millis(1000 / TICK as u64);
     let mask = self.mask();
     let own;
     let sample = if let Some(Reply::Processes(Some(s))) = reply {
@@ -298,7 +307,7 @@ impl Engine {
       }
     }
     if at >= self.maintenance {
-      self.maintenance = at + 60;
+      self.maintenance = at + MINUTE;
       if let Err(err) = self.archive.compact(at) {
         self.message = format!("Compaction failed · {err}")
       }
@@ -386,18 +395,19 @@ impl Engine {
     self.poll(None);
     let q = r.query;
     let end = if q.end == 0 { now() } else { q.end };
-    let span = if q.span == 0 { 365 * 86400 } else { q.span };
+    let span = if q.span == 0 { 365 * DAY } else { q.span };
     let cached = self.cache.as_ref().filter(|(old, d)| {
       old == &q
         && (q.end != 0
           || (!self.active() && d.end == end)
-          || span > 3600 && end >= d.end && end - d.end < (span / 1200).clamp(2, 300))
+          // New readings are invisible until they fill about one pixel.
+          || end >= d.end && end - d.end < (span / 900).min(5 * MINUTE))
     });
     let data = if let Some((_, d)) = cached {
       d.clone()
     } else {
       let d = explore(&self.archive, &self.streams[q.watch as usize], &q, end);
-      if span > 3600 || q.end != 0 {
+      if span > 5 * MINUTE || q.end != 0 {
         self.cache = Some((q, d.clone()))
       } else {
         self.cache = None
@@ -434,7 +444,7 @@ fn explore(archive: &Archive, stream: &Stream, q: &Query, end: i64) -> ChartData
     .or_else(|| stream.recent.front().map(|f| f.at))
     .unwrap_or(end);
   let start = if q.span == 0 {
-    earliest.min(end - 60)
+    earliest.min(end - MINUTE)
   } else {
     end - q.span
   };
@@ -471,7 +481,8 @@ fn explore(archive: &Archive, stream: &Stream, q: &Query, end: i64) -> ChartData
         .map_or(NA, |r| r.values[q.field]);
       f.extra.push(("Process curve".into(), v))
     }
-    if prev != 0 && (f.flags & GAP != 0 || f.at - prev > f.seconds as i64 + 2 || f.at <= prev) {
+    if prev != 0 && (f.flags & GAP != 0 || f.at - prev > f.ticks as i64 + 2 * TICK || f.at <= prev)
+    {
       d.gaps += 1;
       if d.events.len() < 64 {
         d.events.push((
@@ -488,19 +499,19 @@ fn explore(archive: &Archive, stream: &Stream, q: &Query, end: i64) -> ChartData
     }
     d.partial |= f.flags & PARTIAL != 0;
     prev = f.at;
-    d.covered += f.seconds as u64;
+    d.covered += f.ticks as u64;
     for (i, peak) in peaks.iter_mut().enumerate() {
       if f.peaks[i].is_finite() && (!peak.1.is_finite() || peak.1 < f.peaks[i]) {
         *peak = (f.at, f.peaks[i])
       }
     }
     for (k, _) in &f.extra {
-      if metrics.len() < 256 && !metrics.contains(k) {
-        metrics.insert(k.clone());
+      if metrics.len() < 256 && !metrics.contains(&**k) {
+        metrics.insert(k.to_string());
       }
     }
     f.extra
-      .retain(|(k, _)| q.extras.contains(k) || k == "Process curve");
+      .retain(|(k, _)| q.extras.iter().any(|e| **e == **k) || &**k == "Process curve");
     let moment_hit = !q.range && !q.watch && f.at <= b;
     if moment_hit {
       rows.clear();
@@ -543,7 +554,7 @@ fn explore(archive: &Archive, stream: &Stream, q: &Query, end: i64) -> ChartData
   };
   let cutoff = stream.recent.front().map_or(end, |p| p.at - 1).min(end);
   let bad = if cutoff >= start {
-    archive.read(start, cutoff, q.watch, &mut visit)
+    archive.read(start, cutoff, q.watch, bucket >= BLOCK as i64, &mut visit)
   } else {
     false
   };
@@ -553,7 +564,7 @@ fn explore(archive: &Archive, stream: &Stream, q: &Query, end: i64) -> ChartData
     }
   }
   d.bad = bad;
-  if !q.range && !q.watch && b - moment > 5 {
+  if !q.range && !q.watch && b - moment > 5 * TICK {
     rows.clear()
   }
   d.rows = rows

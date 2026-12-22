@@ -117,6 +117,143 @@ pub unsafe fn menu(hwnd: HWND, win: &mut Window, kind: usize) {
     command(hwnd, win, id);
   }
 }
+const PACES: [&str; 4] = ["1 second", "2 seconds", "5 seconds", "500 ms"];
+/// Returns 0, or 70 plus the chosen position in `PACE`.
+pub(super) unsafe fn interval(hwnd: HWND, current: usize) -> usize {
+  let m = CreatePopupMenu();
+  for (i, label) in PACES.iter().enumerate() {
+    add(m, 70 + i, label, current == i);
+  }
+  popup(hwnd, m)
+}
+const RULE_IDS: std::ops::RangeInclusive<usize> = 900..=921;
+const PRIORITIES: [&str; 6] = [
+  "Leave priority alone",
+  "Low priority",
+  "Below normal priority",
+  "Normal priority",
+  "Above normal priority",
+  "High priority",
+];
+const EFFICIENCY: [&str; 3] = [
+  "Leave efficiency mode alone",
+  "Efficiency mode on",
+  "Efficiency mode off",
+];
+pub(super) fn saved_rule(name: &str) -> rules::Rule {
+  rules::read()
+    .into_iter()
+    .find(|r| r.name.to_lowercase() == name.to_lowercase())
+    .unwrap_or_else(|| rules::Rule::new(name))
+}
+unsafe fn rule_items(m: HMENU, r: &rules::Rule) {
+  for (i, label) in PRIORITIES.iter().enumerate() {
+    add(m, 900 + i, label, r.priority as usize == i);
+  }
+  AppendMenuW(m, MF_SEPARATOR, 0, null());
+  for (i, label) in EFFICIENCY.iter().enumerate() {
+    add(m, 910 + i, label, r.efficiency as usize == i);
+  }
+  if r.priority != 0 || r.efficiency != 0 {
+    AppendMenuW(m, MF_SEPARATOR, 0, null());
+    add(m, 920, "Pause this rule", r.off);
+    add(m, 921, "Delete this rule", false);
+  }
+}
+pub(super) unsafe fn rule_menu(hwnd: HWND, r: rules::Rule) {
+  let m = CreatePopupMenu();
+  rule_items(m, &r);
+  let id = popup(hwnd, m);
+  change_rule(hwnd, r, id);
+}
+unsafe fn change_rule(hwnd: HWND, mut r: rules::Rule, id: usize) {
+  match id {
+    900..=905 => r.priority = (id - 900) as u8,
+    910..=912 => r.efficiency = (id - 910) as u8,
+    920 => r.off = !r.off,
+    921 => (),
+    _ => return,
+  }
+  // A rule with nothing left to change is deleted.
+  let gone = id == 921 || r.priority == 0 && r.efficiency == 0;
+  if !if gone { r.delete() } else { r.save() } {
+    if !gone {
+      alert(hwnd, "Could not save the rule.");
+    }
+    return;
+  }
+  if ask_tray(0).is_none() {
+    alert(
+      hwnd,
+      "Saved. The rule applies once the TrayPulse tray icons are running.",
+    );
+  } else if r.active()
+    && !gone
+    && rules::read()
+      .iter()
+      .position(|x| x.name.to_lowercase() == r.name.to_lowercase())
+      .and_then(|i| rule_counts(i))
+      .is_some_and(|(_, refused)| refused != 0)
+  {
+    alert(hwnd, "Saved, but Windows refused the change for a running copy of this program. It may be protected or running as administrator.");
+  }
+}
+/// Reloads the tray's rules (0) or asks about rule n - 1. None without a tray that knows rules.
+unsafe fn ask_tray(rule: usize) -> Option<usize> {
+  let tray = settings::current_tray();
+  let mut answer = 0;
+  (!tray.is_null()
+    && SendMessageTimeoutW(
+      tray,
+      rules::RULES,
+      rule,
+      0,
+      SMTO_ABORTIFHUNG,
+      1000,
+      &mut answer,
+    ) != 0
+    && answer & 1 != 0)
+    .then_some(answer)
+}
+/// How often the tray applied a rule, and how often Windows refused it.
+unsafe fn rule_counts(i: usize) -> Option<(usize, usize)> {
+  ask_tray(i + 1).map(|v| (v >> 24, v >> 8 & 0xffff))
+}
+/// The rule at a position in `rules::read`, in words.
+pub(super) fn describe_rule(i: usize, r: &rules::Rule) -> String {
+  let mut s = [
+    (r.priority != 0).then(|| PRIORITIES[r.priority as usize]),
+    (r.efficiency != 0).then(|| EFFICIENCY[r.efficiency as usize]),
+  ]
+  .into_iter()
+  .flatten()
+  .collect::<Vec<_>>()
+  .join(" · ");
+  if r.active() {
+    s += &match unsafe { rule_counts(i) } {
+      None => " · tray not running".into(),
+      Some((0, 0)) => " · not running, or protected by Windows".into(),
+      Some((n, 0)) => format!(" · applied {n}×"),
+      Some((n, refused)) => format!(" · applied {n}×, refused {refused}×"),
+    }
+  }
+  s
+}
+unsafe fn popup(hwnd: HWND, m: HMENU) -> usize {
+  let mut pt = zeroed();
+  GetCursorPos(&mut pt);
+  let id = TrackPopupMenu(
+    m,
+    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+    pt.x,
+    pt.y,
+    0,
+    hwnd,
+    null(),
+  ) as usize;
+  DestroyMenu(m);
+  id
+}
 unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
   let b = &v.browser;
   let m = CreatePopupMenu();
@@ -173,22 +310,31 @@ unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
     add(m, 38, "Use full width", v.hidden);
     add(m, 33, "Reset columns", false);
   } else {
+    if kind != 1 {
+      add(m, 54, "Run new task…", false);
+      add(m, 55, "Restart Explorer…", false);
+      if launch::elevated() == Some(false) {
+        add(m, 56, "Restart as administrator · stops recording…", false);
+      }
+      AppendMenuW(m, MF_SEPARATOR, 0, null());
+    }
     add(m, 12, "Pause sampling\tSpace", b.paused);
-    add(m, 13, "Hold order", !b.hold.is_empty());
+    if kind == 1 {
+      add(m, 13, "Hold order", !b.hold.is_empty());
+    }
     add(m, 18, "Refresh now\tF5", false);
     let pace = sub(m, "Refresh interval");
-    for (i, label) in ["1 second", "2 seconds", "5 seconds", "500 ms"]
-      .iter()
-      .enumerate()
-    {
+    for (i, label) in PACES.iter().enumerate() {
       add(pace, 70 + i, label, b.interval == i);
     }
-    add(m, 14, "Select visible processes\tCtrl+A", false);
-    add(m, 21, "Export filtered CSV…", false);
+    if kind == 1 {
+      add(m, 14, "Select visible processes\tCtrl+A", false);
+      add(m, 21, "Export filtered CSV…", false);
+    }
     add(m, 22, "Find file locks…", false);
     add(m, 36, "Find folder locks…", false);
     add(m, 23, "Pick window in 3 seconds", false);
-    if let Some(p) = v.selection() {
+    if let Some(p) = v.selection().filter(|_| kind == 1) {
       AppendMenuW(m, MF_SEPARATOR, 0, null());
       add(
         m,
@@ -260,6 +406,7 @@ unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
       {
         add(memory, 80 + i, label, false);
       }
+      rule_items(sub(m, "Rule for this program"), &saved_rule(&p.name));
       add(m, 45, "Enable power throttling…", false);
       add(m, 46, "Disable power throttling…", false);
       add(m, 47, "End selected processes…", false);
@@ -279,19 +426,7 @@ unsafe fn choose(hwnd: HWND, v: &View, kind: usize) -> usize {
     );
     add(m, 53, "Task Scheduler · manage external rules", false);
   }
-  let mut pt = zeroed();
-  GetCursorPos(&mut pt);
-  let id = TrackPopupMenu(
-    m,
-    TPM_RETURNCMD | TPM_RIGHTBUTTON,
-    pt.x,
-    pt.y,
-    0,
-    hwnd,
-    null(),
-  ) as usize;
-  DestroyMenu(m);
-  id
+  popup(hwnd, m)
 }
 
 fn quote(s: &str) -> String {
@@ -349,7 +484,7 @@ pub(super) unsafe fn clipboard(hwnd: HWND, s: &str) {
   alert(hwnd, "Could not copy to the clipboard.");
 }
 
-unsafe fn file(hwnd: HWND, save: bool) -> Option<PathBuf> {
+pub(super) unsafe fn file(hwnd: HWND, save: bool) -> Option<PathBuf> {
   let mut buf = [0u16; 32768];
   let mut dlg = OPENFILENAMEW {
     lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -467,6 +602,33 @@ pub unsafe fn command(hwnd: HWND, win: &mut Window, id: usize) {
           win.tick();
         }
       }
+    }
+    return;
+  }
+  if id == 54 {
+    run::new_task(hwnd);
+    return;
+  }
+  if id == 56 {
+    // The new window opens before this one closes, so it needs the current position now.
+    placement::save(hwnd);
+    if launch::elevate() {
+      PostMessageW(hwnd, WM_CLOSE, 1, 0);
+    }
+    return;
+  }
+  if id == 55 {
+    if confirm(
+      hwnd,
+      "Restart Windows Explorer?\n\nThe taskbar and desktop disappear for a few seconds. Open folder windows may close, and file copies in progress stop.",
+    ) {
+      run::explorer();
+    }
+    return;
+  }
+  if RULE_IDS.contains(&id) {
+    if let Some(p) = win.view.selection() {
+      change_rule(hwnd, saved_rule(&p.name), id);
     }
     return;
   }
@@ -1280,6 +1442,23 @@ fn locks(hwnd: HWND, results: Owners, path: PathBuf) {
 #[cfg(test)]
 mod tests {
   use super::*;
+  #[test]
+  #[ignore = "writes a rule to the registry and needs the tray running"]
+  fn rule_choices_are_saved_and_the_last_one_deletes_it() {
+    let name = "traypulse-rule-test.exe";
+    let saved = || rules::read().into_iter().find(|r| r.name == name);
+    let choose = |id| {
+      unsafe { change_rule(null_mut(), saved_rule(name), id) };
+      saved().map(|r| (r.priority, r.efficiency, r.off))
+    };
+    assert_eq!(choose(902), Some((2, 0, false)));
+    assert_eq!(choose(911), Some((2, 1, false)));
+    assert_eq!(choose(920), Some((2, 1, true)));
+    assert_eq!(choose(900), Some((0, 1, true)));
+    assert_eq!(choose(910), None);
+    assert_eq!(choose(905), Some((5, 0, false)));
+    assert_eq!(choose(921), None);
+  }
   #[test]
   fn controls_validate_identity_on_a_disposable_child() {
     use std::process::Stdio;

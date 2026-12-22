@@ -17,6 +17,8 @@ mod preferences;
 #[cfg(feature = "preview")]
 mod preview;
 mod resident;
+#[allow(dead_code)]
+mod rules;
 
 use std::cell::Cell;
 use std::mem::{size_of, zeroed};
@@ -106,9 +108,6 @@ const CORES_CMD: usize = 2; // plus the index in CORE_LABELS
 const TURN_OFF_CMD: usize = 100;
 const KEEP_ON_CMD: usize = 101;
 const TASK_MANAGER_CMD: usize = 102;
-const NATIVE_CMD: usize = 103;
-const KIT_CMD: usize = 104;
-const KIT_EXE: &str = "traypulse-processes-gpui.exe";
 const TURN_OFF_FLAG: &str = "--turn-off-monitor";
 // Puts back any saved power settings and exits: for the uninstaller.
 const RESTORE_FLAG: &str = "--restore-settings";
@@ -1030,41 +1029,12 @@ fn show_menu(hwnd: HWND) {
       TASK_MANAGER_CMD,
       wide("Windows Task Manager").as_ptr(),
     );
-    if let Ok(path) = std::env::current_exe() {
-      if path.with_file_name(KIT_EXE).is_file() {
-        let kit = prefer_kit();
-        for (id, label) in [
-          (NATIVE_CMD, "Processes · Win32"),
-          (KIT_CMD, "Processes · GPUI Kit"),
-        ] {
-          let checked = if kit == (id == KIT_CMD) {
-            MF_CHECKED
-          } else {
-            0
-          };
-          AppendMenuW(menu, MF_STRING | checked, id, wide(label).as_ptr());
-        }
-      }
-    }
     AppendMenuW(menu, MF_STRING, 105, wide("Quick panel").as_ptr());
     let label = wide("Quit TrayPulse Toolkit");
     AppendMenuW(menu, MF_STRING, QUIT_CMD, label.as_ptr());
     match pick(hwnd, menu) {
       105 => resident::send(hwnd, components::PANEL),
       TASK_MANAGER_CMD => open_task_manager(hwnd),
-      id @ (NATIVE_CMD | KIT_CMD) => {
-        let kit = id == KIT_CMD;
-        let setting = u32::from(kit);
-        RegSetKeyValueW(
-          HKEY_CURRENT_USER,
-          wide(SETTINGS_KEY).as_ptr(),
-          wide("ProcessesGPUI").as_ptr(),
-          REG_DWORD,
-          (&raw const setting).cast(),
-          4,
-        );
-        launch_processes(hwnd, kit);
-      }
       QUIT_CMD => {
         DestroyWindow(hwnd);
       }
@@ -1140,52 +1110,24 @@ fn start_process(mut command: Vec<u16>) -> bool {
   }
 }
 
-fn prefer_kit() -> bool {
-  let mut setting = 0u32;
-  unsafe {
-    RegGetValueW(
-      HKEY_CURRENT_USER,
-      wide(SETTINGS_KEY).as_ptr(),
-      wide("ProcessesGPUI").as_ptr(),
-      RRF_RT_REG_DWORD,
-      null_mut(),
-      (&raw mut setting).cast(),
-      &mut 4,
-    ) == 0
-      && setting == 1
-  }
-}
+/// Standalone tray downloads still work without the optional companion.
 fn open_processes(hwnd: HWND) {
-  launch_processes(hwnd, prefer_kit());
-}
-
-/// Standalone tray downloads still work without either optional companion.
-fn launch_processes(hwnd: HWND, kit: bool) {
+  unsafe {
+    let title = wide("TrayPulse Toolkit — Processes");
+    let window = FindWindowW(null(), title.as_ptr());
+    if !window.is_null() {
+      if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
+        ShowWindow(window, SW_RESTORE);
+      }
+      PostMessageW(window, preferences::RESTORE, 0, 0);
+      SetForegroundWindow(window);
+      return;
+    }
+  }
   if let Ok(path) = std::env::current_exe() {
-    for (exe, title) in [
-      (KIT_EXE, "TrayPulse Toolkit — Processes (GPUI Kit)"),
-      ("traypulse-processes.exe", "TrayPulse Toolkit — Processes"),
-    ]
-    .into_iter()
-    .skip(usize::from(!kit))
-    {
-      unsafe {
-        let window = FindWindowW(null(), wide(title).as_ptr());
-        if !window.is_null() {
-          if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
-            ShowWindow(window, SW_RESTORE);
-          }
-          if exe == "traypulse-processes.exe" {
-            PostMessageW(window, preferences::RESTORE, 0, 0);
-          }
-          SetForegroundWindow(window);
-          return;
-        }
-      }
-      let exe = path.with_file_name(exe);
-      if exe.is_file() && start_process(wide(&format!("\"{}\"", exe.display()))) {
-        return;
-      }
+    let exe = path.with_file_name("traypulse-processes.exe");
+    if exe.is_file() && start_process(wide(&format!("\"{}\"", exe.display()))) {
+      return;
     }
   }
   open_task_manager(hwnd);
@@ -1225,9 +1167,11 @@ unsafe extern "system" fn window_proc(
   lparam: LPARAM,
 ) -> LRESULT {
   match msg {
+    WM_TIMER if wparam == resident::RULES_TIMER => resident::check_rules(),
     WM_TIMER => refresh(hwnd),
+    rules::RULES => return resident::rules_message(hwnd, wparam),
     preferences::RELOAD => return if load_preferences(hwnd) { 1 } else { -1 },
-    WM_HOTKEY if wparam as i32 == OPEN_KEY.get().0 => launch_processes(hwnd, false),
+    WM_HOTKEY if wparam as i32 == OPEN_KEY.get().0 => open_processes(hwnd),
     components::APPLY => resident::apply(hwnd),
     components::MENU => show_menu(hwnd),
     components::PANEL => resident::send(hwnd, components::PANEL),
@@ -1354,6 +1298,7 @@ fn main() {
         "Change the global shortcut in Settings.",
       )
     }
+    resident::load_rules(hwnd);
 
     let mut msg: MSG = zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

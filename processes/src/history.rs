@@ -3,6 +3,7 @@ use super::*;
 use std::{
   collections::{HashMap, HashSet},
   path::PathBuf,
+  sync::Arc,
   time::{Duration, Instant},
 };
 pub(super) mod controls;
@@ -11,6 +12,12 @@ mod storage;
 pub use engine::Engine;
 use storage::{Settings, MIB};
 type Key = browser::Key;
+/// History counts time in ticks: this many per second, with one reading each.
+pub const TICK: i64 = 2;
+const MINUTE: i64 = 60 * TICK;
+pub const DAY: i64 = 1440 * MINUTE;
+/// Windows' clock starts this many seconds before the Unix one.
+const EPOCH: i64 = 11644473600;
 pub const CORE: usize = 9;
 const FIELDS: usize = 16;
 pub const GAP: u8 = 1;
@@ -48,11 +55,11 @@ pub const COLUMNS: [&str; FIELDS] = [
 ];
 pub const NA: f32 = f32::NAN;
 pub fn now() -> i64 {
-  info::now() / 10_000_000 - 11644473600
+  info::now() / (10_000_000 / TICK) - EPOCH * TICK
 }
 pub fn stamp(t: i64, long: bool) -> String {
   use windows_sys::Win32::System::Time::*;
-  let v = (t + 11644473600) * 10_000_000;
+  let v = (t + EPOCH * TICK) * (10_000_000 / TICK);
   let ft = FILETIME {
     dwLowDateTime: v as u32,
     dwHighDateTime: (v >> 32) as u32,
@@ -65,9 +72,13 @@ pub fn stamp(t: i64, long: bool) -> String {
     {
       return "—".into();
     }
-    let clock = super::settings::clock(&local);
+    let mut clock = super::settings::clock(&local);
     if !long {
       return clock;
+    }
+    if utc.wMilliseconds != 0 {
+      let seconds = clock.rfind(':').map_or(clock.len(), |i| i + 3);
+      clock.insert_str(seconds, &format!(".{}", utc.wMilliseconds / 100));
     }
     let mut converted = zeroed();
     SystemTimeToFileTime(&local, &mut converted);
@@ -105,26 +116,26 @@ pub fn task_unit(i: usize) -> &'static str {
 #[derive(Clone)]
 pub struct Task {
   pub peak: f32,
-  pub seconds: u8,
-  pub name: String,
+  pub ticks: u8,
+  pub name: Arc<str>,
   pub key: Key,
   pub values: [f32; FIELDS],
 }
 #[derive(Clone)]
 pub struct Frame {
   pub at: i64,
-  pub seconds: u8,
+  pub ticks: u8,
   pub flags: u8,
   pub core: [f32; CORE],
   pub peaks: [f32; CORE],
-  pub extra: Vec<(String, f32)>,
+  pub extra: Vec<(Arc<str>, f32)>,
   pub rows: Vec<Task>,
 }
 impl Frame {
   fn new(at: i64) -> Self {
     Self {
       at,
-      seconds: 1,
+      ticks: 1,
       flags: 0,
       core: [NA; CORE],
       peaks: [NA; CORE],
@@ -139,7 +150,7 @@ impl Frame {
     self
       .extra
       .iter()
-      .find(|(k, _)| k == name)
+      .find(|(k, _)| **k == *name)
       .map_or(NA, |(_, v)| *v)
   }
   fn observe(&mut self, key: Option<Key>) {
@@ -162,9 +173,10 @@ impl Frame {
     self.peaks = self.core;
     self.peaks[0] = r.peak;
     for (i, &v) in r.values.iter().enumerate() {
-      self
-        .extra
-        .push((format!("Process · {} [{}]", COLUMNS[i], task_unit(i)), v))
+      self.extra.push((
+        format!("Process · {} [{}]", COLUMNS[i], task_unit(i)).into(),
+        v,
+      ))
     }
   }
 }
@@ -209,7 +221,7 @@ fn rank(rows: &mut Vec<Task>, limit: usize) {
 pub struct Summary {
   pub task: Task,
   pub peak: f32,
-  pub seconds: u32,
+  pub ticks: u32,
   pub first: i64,
   pub last: i64,
   pub points: u32,
@@ -221,7 +233,7 @@ impl Summary {
     Self {
       task: r.clone(),
       peak: NA,
-      seconds: 0,
+      ticks: 0,
       first: at,
       last: at,
       points: 0,
@@ -232,18 +244,18 @@ impl Summary {
   fn add(&mut self, r: &Task, f: &Frame, bucket: usize, range: bool, field: usize) {
     self.points += 1;
     self.last = f.at;
-    self.seconds += r.seconds as u32;
+    self.ticks += r.ticks as u32;
     self.peak = self.peak.max(r.peak);
     self.trend[bucket] = self.trend[bucket].max(r.values[field]);
     for (i, &n) in r.values.iter().enumerate() {
       if !n.is_finite() {
         continue;
       }
-      let w = r.seconds as u32;
+      let w = r.ticks as u32;
       let old = self.weights[i];
       let v = &mut self.task.values[i];
       *v = if range && matches!(i, 2 | 3 | 8..=10 | 14 | 15) {
-        (if old == 0 { 0. } else { *v }) + n * w as f32
+        (if old == 0 { 0. } else { *v }) + n * w as f32 / TICK as f32
       } else if range && matches!(i, 1 | 6 | 7 | 11..=13) {
         v.max(n)
       } else if old == 0 {
@@ -257,15 +269,15 @@ impl Summary {
 }
 fn combine(batch: &[Frame], limit: usize) -> Frame {
   let mut out = Frame::new(batch.last().unwrap().at);
-  out.seconds = 0;
+  out.ticks = 0;
   let mut sums = [0.; CORE];
   let mut weights = [0.; CORE];
   let mut extra = HashMap::new();
   let mut tasks = HashMap::new();
   for f in batch {
     out.flags |= f.flags;
-    out.seconds = out.seconds.saturating_add(f.seconds).min(60);
-    let w = f.seconds as f32;
+    out.ticks = out.ticks.saturating_add(f.ticks).min(MINUTE as u8);
+    let w = f.ticks as f32;
     for (i, &v) in f.core.iter().enumerate() {
       if v.is_finite() {
         sums[i] += v * w;
@@ -299,7 +311,7 @@ fn combine(batch: &[Frame], limit: usize) -> Frame {
     .into_values()
     .map(|mut s| {
       s.task.peak = s.peak;
-      s.task.seconds = s.seconds.min(60) as u8;
+      s.task.ticks = s.ticks.min(MINUTE as u32) as u8;
       s.task
     })
     .collect();
@@ -363,18 +375,26 @@ pub struct ResultSet {
   pub status: String,
 }
 
-pub const TOP_Y: i32 = STRIP + 32;
-pub const LEFT: i32 = 65;
+pub const TOP_Y: i32 = STRIP + 40;
+pub const LEFT: i32 = 70;
+/// Room under the charts for the time axis, the slider and the divider.
+pub const UNDER: i32 = 84;
+/// Inside the table: the title line and the first row.
+pub const LINE: i32 = 46;
+pub const ROWS: i32 = 76;
+pub const TICKS: i32 = 6;
+/// Percent of the window above the table before the divider is moved.
+pub const SPLIT: i32 = 69;
 pub const SPANS: [(i64, &str); 11] = [
-  (300, "5 minutes"),
-  (900, "15 minutes"),
-  (3600, "1 hour"),
-  (10800, "3 hours"),
-  (21600, "6 hours"),
-  (86400, "1 day"),
-  (259200, "3 days"),
-  (604800, "7 days"),
-  (2592000, "30 days"),
+  (5 * MINUTE, "5 minutes"),
+  (15 * MINUTE, "15 minutes"),
+  (60 * MINUTE, "1 hour"),
+  (180 * MINUTE, "3 hours"),
+  (360 * MINUTE, "6 hours"),
+  (DAY, "1 day"),
+  (3 * DAY, "3 days"),
+  (7 * DAY, "7 days"),
+  (30 * DAY, "30 days"),
   (0, "All"),
   (-1, "Custom…"),
 ];
@@ -438,7 +458,7 @@ impl Default for Page {
     Self {
       result: ResultSet::default(),
       q: Query {
-        span: 300,
+        span: 5 * MINUTE,
         ..Default::default()
       },
       search: String::new(),
@@ -467,14 +487,15 @@ impl Default for Page {
 }
 impl Page {
   pub fn table(&self, l: Layout) -> i32 {
-    (l.height * 64 / 100 + self.split).clamp(TOP_Y + 128, (l.height - FOOT - 115).max(TOP_Y + 128))
+    let low = TOP_Y + UNDER + 90;
+    (l.height * SPLIT / 100 + self.split).clamp(low, (l.height - FOOT - 140).max(low))
   }
   pub fn slots(&self, l: Layout) -> usize {
-    ((l.height - FOOT - self.table(l) - 84) / ROW).max(1) as usize
+    ((l.height - FOOT - self.table(l) - ROWS - services::SUMMARY) / ROW).max(1) as usize
   }
   pub fn bands(&self, l: Layout) -> Vec<(usize, i32, i32)> {
-    let height = self.table(l) - TOP_Y - 58;
-    let count = (height / 80).max(1) as usize;
+    let height = self.table(l) - TOP_Y - UNDER;
+    let count = (height / 90).max(1) as usize;
     let end = (self.offset + count).min(self.lanes.len());
     let mut sum = self.lanes[self.offset..end]
       .iter()
@@ -511,7 +532,7 @@ impl Page {
     let i = d.points.partition_point(|p| p.at <= t);
     d.points
       .get(i.checked_sub(1)?)
-      .filter(|f| t - f.at <= ((d.end - d.start) / 1000).max(5))
+      .filter(|f| t - f.at <= ((d.end - d.start) / 1000).max(5 * TICK))
   }
   pub fn fields(&self) -> Vec<usize> {
     if self.q.watch {
@@ -530,7 +551,7 @@ impl Page {
       20 => r.points.to_string(),
       21 => if !self.result.watch.on {
         "Stopped"
-      } else if now() - r.last <= 5 {
+      } else if now() - r.last <= 5 * TICK {
         "Recording"
       } else {
         "Exited"
@@ -576,16 +597,16 @@ impl Page {
       for &i in &ids {
         self
           .groups
-          .entry(rows[i].task.name.clone())
+          .entry(rows[i].task.name.to_string())
           .or_default()
           .push(i)
       }
       for i in ids {
         let name = &rows[i].task.name;
-        let group = &self.groups[name];
+        let group = &self.groups[&**name];
         if group[0] == i {
           self.visible.push(i);
-          if self.expand.contains(name) || !term.is_empty() {
+          if self.expand.contains(&**name) || !term.is_empty() {
             self.visible.extend_from_slice(&group[1..])
           }
         }
@@ -638,7 +659,7 @@ impl Page {
             .data
             .rows
             .iter()
-            .any(|r| Some(r.task.key) == self.q.run && self.result.data.end - r.last <= 5))
+            .any(|r| Some(r.task.key) == self.q.run && self.result.data.end - r.last <= 5 * TICK))
     {
       let latest = self
         .result
@@ -682,7 +703,7 @@ impl Summary {
   pub fn number(&self, i: usize) -> f32 {
     match i {
       16 => self.peak,
-      17 => self.seconds as f32,
+      17 => self.ticks as f32 / TICK as f32,
       18 => self.task.key.0 as f32,
       19 | 21 => self.last as f32,
       20 => self.points as f32,

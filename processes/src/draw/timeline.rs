@@ -1,9 +1,17 @@
 use super::*;
 use crate::history::{controls::*, *};
 fn tint(name: &str) -> u32 {
-  NAMES.iter().position(|n| *n == name).map_or(0x1684ee, |i| {
+  NAMES.iter().position(|n| *n == name).map_or(0x3b67d6, |i| {
     [
-      0x009acb, 0x7964df, 0xd38a12, 0x13a262, 0xe54186, 0x729800, 0x1684ee, 0x1684ee, 0x1684ee,
+      performance::CPU,
+      performance::MEMORY,
+      performance::DISK,
+      performance::NETWORK,
+      performance::GPU,
+      0x6b8a12,
+      0x3b67d6,
+      0x3b67d6,
+      0x3b67d6,
     ][i]
   })
 }
@@ -14,8 +22,9 @@ fn cap(name: &str, max: f32) -> f32 {
     (max * 1.12).max(1.)
   }
 }
+const SECOND: u32 = 0xcf4f1f;
 impl Painter {
-  unsafe fn timeline_plot(&self, out: HDC, l: Layout, p: &Page, band: (usize, i32, i32)) {
+  unsafe fn timeline_plot(&self, l: Layout, p: &Page, band: (usize, i32, i32)) {
     let (i, top, h) = band;
     let lane = &p.lanes[i];
     let c = self.colors;
@@ -27,7 +36,7 @@ impl Painter {
     let marker = p.hover.unwrap_or(p.q.to);
     let mut series = vec![(name.as_str(), base)];
     if let Some(n) = &lane.overlay {
-      series.push((n, 0xeb5a24))
+      series.push((n, SECOND))
     }
     if p.q.curve.is_some() && i == 0 {
       series.push(("Process curve", 0x8f55db))
@@ -54,210 +63,164 @@ impl Painter {
       maxima[0] = maxima[0].max(maxima[1]);
       maxima[1] = maxima[0]
     }
-    let chart = h - 28;
+    self.at(top);
+    let b = 34;
+    let chart = h - b - 4;
     let span = (d.end - d.start).max(1);
     let step = (span / 1100 + 1).max(1);
-    for off in (0..h).step_by(118) {
-      let height = (h - off).min(118);
-      self.fill(MARGIN, 0, l.width - 2 * MARGIN, 120, c.panel);
-      let b = 28 - off;
-      if off == 0 {
-        self.text("⠿", [MARGIN + 5, 0, 20, 26], 0, c.muted, DT_CENTER);
-        self.tile([LEFT, 11, 7, 7], 3, base, base);
+    self.tile([LEFT, 13, 8, 8], 4, base, base);
+    let label = name.split(" [").next().unwrap_or(name);
+    self.text(label, [LEFT + 15, 3, 125, 28], BODY, c.text, DT_LEFT);
+    let after = LEFT + 20 + self.measure(label).min(125);
+    self.text(DOWN, [after, 3, 14, 28], TINY, c.muted, DT_CENTER);
+    self.text(
+      &value(current.map_or(NA, |f| f.get(name)), unit(name)),
+      [LEFT + 158, 3, 75, 28],
+      BODY,
+      c.text,
+      DT_LEFT,
+    );
+    if let Some(key) = &lane.overlay {
+      self.tile([303, 5, 236, 24], 24, c.panel, blend(c.panel, SECOND, 60));
+      let reading = current.map_or("—".into(), |f| value(f.get(key), unit(key)));
+      self.text(
+        &format!("{key}   {reading}"),
+        [315, 5, 190, 24],
+        SMALL,
+        SECOND,
+        DT_LEFT,
+      );
+      self.text("\u{e8bb}", [512, 5, 20, 24], TINY, SECOND, DT_CENTER);
+    } else {
+      self.text("+ Overlay", [306, 3, 100, 28], SMALL, c.muted, DT_LEFT)
+    }
+    if marker > 0 {
+      self.text(
+        &stamp(marker, true),
+        [right - 230, 3, 230, 28],
+        SMALL,
+        c.muted,
+        DT_RIGHT,
+      )
+    }
+    if p.lanes.len() > 1 {
+      self.text(
+        "\u{e8bb}",
+        [l.width - 45, 3, 28, 28],
+        TINY,
+        c.muted,
+        DT_CENTER,
+      )
+    }
+    if p.q.to > p.q.from {
+      let x = p.x(l, p.q.from);
+      self.fill(x, b, p.x(l, p.q.to) - x, chart, c.selected)
+    }
+    for j in 0..=4 {
+      let y = b + j * (chart - 2) / 4;
+      self.fill(LEFT, y, right - LEFT, 1, blend(c.panel, c.line, 80));
+      self.text(
+        &value(maxima[0] * (4 - j) as f32 / 4., unit(name)),
+        [MARGIN + 2, y - 9, LEFT - MARGIN - 9, 18],
+        SMALL,
+        c.dim,
+        DT_RIGHT,
+      );
+      if let Some(n) = &lane.overlay {
         self.text(
-          &format!("{}  ⌄", name.split(" [").next().unwrap_or(name)),
-          [LEFT + 13, 0, 150, 27],
-          0,
-          c.text,
+          &value(maxima[1] * (4 - j) as f32 / 4., unit(n)),
+          [right + 5, y - 9, LEFT - MARGIN - 6, 18],
+          SMALL,
+          SECOND,
           DT_LEFT,
-        );
-        self.text(
-          &value(current.map_or(NA, |f| f.get(name)), unit(name)),
-          [220, 0, 70, 27],
-          0,
-          c.text,
-          DT_LEFT,
-        );
-        if let Some(key) = &lane.overlay {
-          self.tile([293, 3, 245, 21], 18, c.panel, 0xe79469);
-          self.text(
-            &format!(
-              "{}   {}   ×",
-              key,
-              current.map_or("—".into(), |f| value(f.get(key), unit(key)))
-            ),
-            [301, 0, 225, 27],
-            1,
-            0xd96a37,
-            DT_LEFT,
-          )
-        } else {
-          self.text("+ Overlay", [295, 0, 100, 27], 1, c.muted, DT_LEFT)
-        }
-        if marker > 0 {
-          self.text(
-            &stamp(marker, true),
-            [l.width - 280, 0, 230, 27],
-            1,
-            c.muted,
-            DT_RIGHT,
-          )
-        }
-        if p.lanes.len() > 1 {
-          self.text("×", [l.width - 43, 0, 30, 26], 2, c.muted, DT_CENTER)
-        }
-      }
-      if p.q.to > p.q.from {
-        let x = p.x(l, p.q.from);
-        self.fill(x, b, p.x(l, p.q.to) - x, chart, c.selected)
-      }
-      for j in 0..=4 {
-        let y = b + j * (chart - 2) / 4;
-        self.fill(LEFT, y, right - LEFT, 1, blend(c.panel, c.line, 60));
-        self.text(
-          &value(maxima[0] * (4 - j) as f32 / 4., unit(name)),
-          [MARGIN, y - 8, LEFT - MARGIN - 4, 15],
-          1,
-          c.muted,
-          DT_RIGHT,
-        );
-        if let Some(n) = &lane.overlay {
-          self.text(
-            &value(maxima[1] * (4 - j) as f32 / 4., unit(n)),
-            [right + 4, y - 8, LEFT - 14, 15],
-            1,
-            0xd96a37,
-            DT_LEFT,
-          )
-        }
-      }
-      for j in 0..=10 {
-        self.fill(
-          LEFT + (right - LEFT) * j / 10,
-          b,
-          1,
-          chart,
-          blend(c.panel, c.line, 50),
         )
       }
-      for (s, &(n, color)) in series.iter().enumerate() {
-        let mut prev: Option<(i32, i32, i64)> = None;
-        let field = NAMES.iter().position(|v| *v == n);
-        let y_for =
-          |v: f32| b + chart - 2 - ((v / maxima[s]).clamp(0., 1.) * (chart - 4) as f32) as i32;
-        for f in &d.points {
-          let v = f.get(n);
-          let x = p.x(l, f.at);
-          if !v.is_finite() {
-            prev = None;
-            continue;
-          }
-          let y = y_for(v);
-          if let Some((px, py, t)) = prev {
-            if f.flags & GAP == 0 && f.at - t <= step * 2 + f.seconds as i64 + 1 {
-              if s == 0 {
-                self.fill(
-                  px + 1,
-                  py + 2,
-                  (x - px - 1).max(0),
-                  (b + chart - py - 2).max(0),
-                  blend(c.panel, color, 11),
-                )
-              }
-              if n != "Process curve" || x % 6 < 4 {
-                self.fill(px, py, (x - px).max(1), 2, color);
-                self.fill(x, y.min(py), 1, (y - py).abs() + 1, color);
-              }
-            } else if s == 0 {
-              for gap in (px..x).step_by(8) {
-                self.fill(gap, b, 1, chart, c.line)
-              }
-            }
-          }
-          if s == 0 && p.peaks {
-            if let Some(field) = field {
-              let peak = f.peaks[field];
-              if peak > v {
-                let py = y_for(peak);
-                self.fill(x, py, 1, y - py, blend(c.panel, color, 62))
-              }
-            }
-          }
-          self.fill(x - 1, y, 2, 2, color);
-          prev = Some((x, y, f.at));
+    }
+    for j in 0..=TICKS {
+      let x = LEFT + (right - LEFT) * j / TICKS;
+      self.fill(x, b, 1, chart, blend(c.panel, c.line, 60))
+    }
+    for (s, &(n, color)) in series.iter().enumerate() {
+      let mut prev: Option<(i32, i32, i64)> = None;
+      let field = NAMES.iter().position(|v| *v == n);
+      let y_for =
+        |v: f32| b + chart - 2 - ((v / maxima[s]).clamp(0., 1.) * (chart - 4) as f32) as i32;
+      for f in &d.points {
+        let v = f.get(n);
+        let x = p.x(l, f.at);
+        if !v.is_finite() {
+          prev = None;
+          continue;
         }
+        let y = y_for(v);
+        if let Some((px, py, t)) = prev {
+          if f.flags & GAP == 0 && f.at - t <= step * 2 + f.ticks as i64 + TICK {
+            if s == 0 {
+              let under = [px, py + 2, (x - px).max(0), (b + chart - py - 2).max(0)];
+              self.shade(under, b, color, 0.26);
+            }
+            if n != "Process curve" || x % 6 < 4 {
+              self.fill(px, py, (x - px + 1).max(1), 2, color);
+              self.fill(x, y.min(py), 2, (y - py).abs() + 2, color);
+            }
+          } else if s == 0 {
+            for gap in (px..x).step_by(8) {
+              self.fill(gap, b, 1, chart, c.line)
+            }
+          }
+        }
+        if s == 0 && p.peaks {
+          if let Some(field) = field {
+            let peak = f.peaks[field];
+            if peak > v {
+              let py = y_for(peak);
+              self.fill(x, py, 1, y - py, blend(c.panel, color, 45))
+            }
+          }
+        }
+        prev = Some((x, y, f.at));
       }
-      if marker > 0 {
-        self.fill(p.x(l, marker), b, 1, chart, 0x1482eb)
-      }
-      if off <= h / 2 && h / 2 < off + height && !d.points.iter().any(|f| f.get(name).is_finite()) {
-        let label = if p.q.watch && p.result.watch.name.is_empty() {
-          "Choose Watch process from the Processes menu"
-        } else if d.bad {
-          "Damaged or unreadable history"
-        } else if d.points.is_empty() && !p.result.recording && !p.q.watch {
-          "No recording here   ·   Click to start local recording"
-        } else if p.q.watch {
-          "No samples for this launch in this period"
-        } else {
-          "Reading unavailable or not recorded"
-        };
-        self.tile(
-          [l.width / 2 - 196, h / 2 - off - 1, 392, 29],
-          9,
-          c.panel,
-          c.line,
-        );
-        self.text(
-          label,
-          [l.width / 2 - 191, h / 2 - off, 382, 26],
-          0,
-          c.muted,
-          DT_CENTER,
-        );
-      }
-      self.copy(out, MARGIN, top + off, l.width - 2 * MARGIN, height)
+    }
+    if marker > 0 {
+      self.fill(p.x(l, marker), b, 1, chart, c.accent)
+    }
+    if !d.points.iter().any(|f| f.get(name).is_finite()) {
+      let label = if p.q.watch && p.result.watch.name.is_empty() {
+        "Choose Watch process from the Processes menu"
+      } else if d.bad {
+        "Damaged or unreadable history"
+      } else if d.points.is_empty() && !p.result.recording && !p.q.watch {
+        "No recording here   ·   Click to start local recording"
+      } else if p.q.watch {
+        "No samples for this launch in this period"
+      } else {
+        "Reading unavailable or not recorded"
+      };
+      let area = [l.width / 2 - 196, b + chart / 2 - 17, 392, 34];
+      self.tile(area, 10, c.field, c.line);
+      self.text(label, area, BODY, c.muted, DT_CENTER);
     }
   }
-  pub(super) unsafe fn timeline(&self, out: HDC, l: Layout, v: &View, p: &Page) {
+  pub(super) unsafe fn timeline(&self, l: Layout, v: &View, p: &Page) {
     let c = self.colors;
     let d = &p.result.data;
     let w = l.width;
     let table = p.table(l);
-    for (x, width, label, active) in [
-      (
-        376,
-        62,
-        if p.q.end == 0 { "● Live" } else { "Paused" },
-        p.q.end == 0,
-      ),
-      (308, 96, "System history", !p.q.watch),
-      (211, 128, "Process observation", p.q.watch),
-      (73, 28, "◎", false),
-      (41, 28, "•••", false),
-    ] {
-      self.tile(
-        [w - x, 38, width, 25],
-        6,
-        if active { c.panel } else { c.base },
-        c.line,
-      );
-      self.text(
-        label,
-        [w - x, 38, width, 25],
-        0,
-        if x == 376 && active {
-          0x149e58
-        } else if active {
-          c.text
-        } else {
-          c.muted
-        },
-        DT_CENTER,
-      )
-    }
-    self.copy(out, 0, 0, w + 1, STRIP);
-    self.fill(0, 0, w + 1, 33, c.base);
+    self.tools(l, &[PICK, MORE]);
+    let views = views(l);
+    let x = w - 110 - views.iter().map(|v| v.0).sum::<i32>() - 2;
+    self.segments([x, 48, 32], &views, usize::from(p.q.watch), BODY);
+    let live = p.q.end == 0;
+    self.tile([x - 72, 48, 64, 32], 9, c.field, c.line);
+    self.dot(x - 62, 64, if live { GREEN } else { c.dim });
+    self.text(
+      if live { "Live" } else { "Paused" },
+      [x - 51, 48, 43, 32],
+      BODY,
+      c.text,
+      DT_LEFT,
+    );
+    self.at(STRIP);
     let pw = pill_width(l);
     for (i, n) in ["CPU", "Memory", "Disk", "Network", "GPU", "Battery"]
       .iter()
@@ -266,86 +229,99 @@ impl Painter {
       let x = MARGIN + i as i32 * pw;
       let color = tint(NAMES[i]);
       if p.lanes[p.lane].name == NAMES[i] {
-        let bg = blend(c.panel, color, 15);
-        self.tile([x, 1, pw - 5, 25], 8, bg, bg)
+        let back = blend(c.base, color, 16);
+        self.tile([x, 0, pw - 5, 30], 9, back, back)
       }
-      self.tile([x + 7, 10, 7, 7], 3, color, color);
-      self.text(n, [x + 19, 0, 57, 27], 0, c.text, DT_LEFT);
+      self.tile([x + 10, 11, 8, 8], 4, color, color);
+      self.text(n, [x + 25, 0, 57, 30], BODY, c.muted, DT_LEFT);
       if pw > 119 {
+        let left = 33 + self.measure(n);
         self.text(
           &value(p.current().map_or(NA, |f| f.core[i]), UNITS[i]),
-          [x + 65, 0, pw - 86, 27],
-          1,
+          [x + left, 0, pw - left - 8, 30],
+          BODY,
           c.text,
-          DT_RIGHT,
+          DT_LEFT,
         )
       }
-      self.text("+", [x + pw - 20, 0, 13, 27], 1, c.muted, DT_CENTER)
     }
     self.text(
-      "More readings  ⌄",
-      [w - 183, 0, 105, 27],
-      0,
+      "More readings",
+      [w - 187, 0, 92, 30],
+      BODY,
       c.muted,
-      DT_CENTER,
+      DT_LEFT,
     );
-    self.text("+ Lane", [w - 77, 0, 65, 27], 0, c.muted, DT_CENTER);
-    self.copy(out, 0, STRIP, w + 1, 32);
+    self.text(DOWN, [w - 98, 0, 16, 30], TINY, c.muted, DT_CENTER);
+    self.text("+ Lane", [w - 70, 0, 50, 30], BODY, c.muted, DT_CENTER);
+    self.at(TOP_Y - 3);
+    self.tile(
+      [MARGIN, 0, w - 2 * MARGIN, table - TOP_Y - 15],
+      14,
+      c.panel,
+      c.line,
+    );
     for band in p.bands(l) {
-      self.timeline_plot(out, l, p, band)
+      self.timeline_plot(l, p, band)
     }
-    self.fill(0, 0, w + 1, 60, c.base);
-    self.fill(MARGIN, 0, w - 2 * MARGIN, 48, c.panel);
+    self.at(table - UNDER);
     let span = d.end - d.start;
-    for j in 0..=6 {
-      let t = d.start + span * j / 6;
-      let label = stamp(t, span >= 86400);
-      let text = if span >= 86400 {
+    for j in 0..=TICKS {
+      let t = d.start + span * j as i64 / TICKS as i64;
+      let label = stamp(t, span >= DAY);
+      let text = if span >= DAY {
         label.get(5..16).unwrap_or(&label)
       } else {
         &label
       };
       self.text(
         text,
-        [LEFT - 42 + (w - 2 * LEFT) * j as i32 / 6, 0, 84, 16],
-        1,
-        c.muted,
+        [LEFT - 45 + (w - 2 * LEFT) * j / TICKS, 0, 90, 20],
+        SMALL,
+        c.dim,
         DT_CENTER,
       )
     }
-    self.tile([19, 19, 100, 23], 18, c.panel, c.line);
-    self.text(
-      &format!(
-        "{}  ⌄",
-        SPANS
-          .iter()
-          .find(|s| s.0 == p.q.span)
-          .map_or("Custom", |s| s.1)
-      ),
-      [19, 19, 100, 23],
-      0,
-      c.text,
-      DT_CENTER,
-    );
+    self.tile([23, 27, 98, 30], 30, c.field, c.line);
+    let range = SPANS
+      .iter()
+      .find(|s| s.0 == p.q.span)
+      .map_or("Custom", |s| s.1);
+    self.text(range, [35, 27, 64, 30], BODY, c.text, DT_LEFT);
+    self.text(DOWN, [98, 27, 16, 30], TINY, c.muted, DT_CENTER);
     let start = d.earliest.min(d.start);
     let full = (now().max(d.end) - start).max(1);
-    let pos = |at: i64| 130 + ((at - start) * (w - 195) as i64 / full) as i32;
-    self.tile([130, 20, w - 195, 21], 8, c.panel, c.line);
-    self.tile(
-      [pos(d.start), 20, (pos(d.end) - pos(d.start)).max(3), 21],
-      5,
-      c.selected,
-      0x1684ef,
+    let pos = |at: i64| 134 + ((at - start) * (w - 203) as i64 / full) as i32;
+    self.tile([128, 27, w - 151, 30], 30, c.panel, c.line);
+    let view = [pos(d.start), 27, (pos(d.end) - pos(d.start)).max(4), 30];
+    self.tile(view, 7, blend(c.panel, c.accent, 7), c.accent);
+    let points = d
+      .points
+      .iter()
+      .filter(|f| f.core[0].is_finite())
+      .map(|f| {
+        [
+          self.px(pos(f.at)) as f32,
+          self.px(53) as f32 - self.px(22) as f32 * f.core[0] / 100.,
+        ]
+      })
+      .collect::<Vec<_>>();
+    self.curve(
+      &points,
+      [128, 28, w - 180, 28],
+      performance::CPU,
+      Stroke::default(),
     );
-    for f in &d.points {
-      if f.core[0].is_finite() {
-        self.fill(pos(f.at), 38 - (f.core[0] * 0.15) as i32, 2, 2, 0x179fda)
-      }
-    }
-    self.text("Now", [w - 62, 17, 49, 25], 1, c.muted, DT_CENTER);
-    self.tile([w / 2 - 17, 52, 34, 3], 3, c.line, c.line);
-    self.copy(out, 0, table - 58, w + 1, 58);
-    self.fill(MARGIN, 0, w - 2 * MARGIN, 58, c.panel);
+    self.text("Now", [w - 66, 27, 36, 30], SMALL, c.dim, DT_CENTER);
+    self.tile([w / 2 - 18, UNDER - 11, 36, 4], 4, c.thumb, c.thumb);
+
+    self.at(table);
+    self.tile(
+      [MARGIN, 0, w - 2 * MARGIN, l.height - FOOT - table],
+      14,
+      c.panel,
+      c.line,
+    );
     if p.q.watch {
       let watch = &p.result.watch;
       let txt = if watch.name.is_empty() {
@@ -358,19 +334,19 @@ impl Painter {
           watch.path
         )
       };
-      self.text(&txt, [20, 0, w - 240, 34], 0, c.text, DT_LEFT);
+      self.text(&txt, [27, 0, w - 250, LINE], BODY, c.text, DT_LEFT);
       self.text(
         if watch.on {
           "Stop observation"
         } else {
           "Resume"
         },
-        [w - 203, 0, 110, 34],
-        0,
+        [w - 205, 0, 110, LINE],
+        BODY,
         c.text,
         DT_CENTER,
       );
-      self.text("Delete…", [w - 92, 0, 76, 34], 0, 0xde5346, DT_CENTER);
+      self.text("Delete…", [w - 92, 0, 72, LINE], BODY, 0xc42b1c, DT_CENTER);
     } else {
       self.text(
         if p.q.to > 0 {
@@ -380,52 +356,52 @@ impl Painter {
         } else {
           "Latest processes"
         },
-        [22, 0, 125, 34],
-        2,
+        [27, 0, 122, LINE],
+        STRONG,
         c.text,
         DT_LEFT,
       );
-      for (i, n) in ["Moment", "Range"].iter().enumerate() {
-        let x = 150 + i as i32 * 80;
-        self.tile(
-          [x, 5, 78, 24],
-          6,
-          if p.q.range == (i == 1) {
-            c.selected
-          } else {
-            c.panel
-          },
-          c.line,
-        );
-        self.text(n, [x, 5, 78, 24], 0, c.text, DT_CENTER)
-      }
+      self.segments(
+        [150, 8, 30],
+        &[(78, "Moment"), (78, "Range")],
+        usize::from(p.q.range),
+        BODY,
+      );
       if p.q.to > p.q.from {
-        self.text("Zoom to selection", [320, 0, 117, 34], 0, 0x1684ef, DT_LEFT)
+        self.text(
+          "Zoom to selection",
+          [322, 0, 117, LINE],
+          BODY,
+          c.accent,
+          DT_LEFT,
+        )
       }
-      self.tile([w - 282, 5, 163, 24], 6, c.panel, c.line);
+      self.tile([w - 334, 8, 199, 30], 9, c.field, c.line);
       self.text(
         if p.search.is_empty() {
           "Search processes"
         } else {
           &p.search
         },
-        [w - 273, 5, 148, 24],
-        0,
-        c.muted,
+        [w - 323, 8, 180, 30],
+        BODY,
+        c.dim,
         DT_LEFT,
       );
-      self.tile([w - 109, 5, 91, 24], 6, c.panel, c.line);
-      self.text("▥  Columns", [w - 109, 5, 91, 24], 0, c.text, DT_CENTER);
+      self.tile([w - 126, 8, 98, 30], 9, c.field, c.line);
+      self.glyph("\u{e90d}", [w - 121, 8, 26, 30], c.text);
+      self.text("Columns", [w - 93, 8, 62, 30], BODY, c.text, DT_LEFT);
     }
     let nw = name_width(p, l);
     let fields = p.fields();
-    self.text("Name", [39, 34, nw - 40, 22], 0, c.muted, DT_LEFT);
+    let row = ROWS - LINE - 1;
+    self.text("Name", [51, LINE, nw - 52, row], BODY, c.muted, DT_LEFT);
     self.text(
       if p.q.watch { "Run" } else { "Trend" },
-      [nw, 34, 103, 22],
-      0,
+      [nw, LINE, 60, row],
+      BODY,
       c.muted,
-      DT_RIGHT,
+      DT_LEFT,
     );
     let mut x = nw + 115;
     for &i in &fields {
@@ -433,113 +409,106 @@ impl Painter {
       if x + width > w {
         break;
       }
-      let name = if p.sort == i {
-        format!("{} {}", label(i), if p.desc { "↓" } else { "↑" })
-      } else {
-        label(i).into()
-      };
-      self.text(&name, [x, 34, width - 7, 22], 1, c.muted, DT_RIGHT);
+      let order = (p.sort == i).then_some(p.desc);
+      self.label(label(i), [x, LINE, width - 9, row], order, true);
       x += width;
     }
-    self.fill(MARGIN, 56, w - 2 * MARGIN, 1, c.line);
-    self.copy(out, MARGIN, table, w - 2 * MARGIN, 57);
-    let mut y = table + 57;
-    let mut pos = p.first;
-    while y < l.height - FOOT - 26 {
-      self.fill(MARGIN, 0, w - 2 * MARGIN, ROW + 1, c.panel);
-      if let Some(&i) = p.visible.get(pos) {
-        let r = &d.rows[i];
-        let task = &r.task;
-        if Some(task.key) == p.selected || p.q.watch && p.q.run == Some(task.key) {
-          self.fill(MARGIN, 0, w - 2 * MARGIN, ROW, c.selected)
-        }
-        let mut title = format!("{}    PID {}", task.name, task.key.0);
-        if let Some(group) = p
-          .groups
-          .get(&task.name)
-          .filter(|g| g.len() > 1 && g[0] == i)
-        {
-          let expanded = p.expand.contains(&task.name) || !p.search.is_empty();
-          self.text(
-            if expanded { "⌄" } else { "›" },
-            [14, 0, 21, ROW],
-            2,
-            c.muted,
-            DT_CENTER,
-          );
-          if !expanded {
-            title = format!("{}    ×{}", task.name, group.len())
-          }
-        }
-        self.text(&title, [39, 0, nw - 46, ROW], 0, c.text, DT_LEFT);
-        let max = r.trend.iter().copied().fold(1., f32::max);
-        for (j, v) in r.trend.iter().enumerate() {
-          if v.is_finite() {
-            let high = (v / max * 15.) as i32;
-            self.fill(
-              nw + j as i32 * 3,
-              19 - high,
-              3,
-              high,
-              blend(c.panel, 0x159bcb, 20),
-            );
-            self.fill(nw + j as i32 * 3, 18 - high, 3, 1, 0x159bcb)
-          }
-        }
-        let mut x = nw + 115;
-        for &i in &fields {
-          let width = field_width(i);
-          if x + width > w {
-            break;
-          }
-          if i < 6 && r.number(i) > 0. {
-            let strength = (r.number(i) / [40., 1e9, 1e7, 1e7, 60., 60.][i]).min(1.);
-            self.fill(
-              x,
-              0,
-              width - 1,
-              ROW - 1,
-              blend(c.panel, 0xe9aa42, (strength * 41.) as u32 + 4),
-            )
-          }
-          self.text(
-            &p.cell(r, i),
-            [x, 0, width - 7, ROW],
-            0,
-            if i == 5 { c.muted } else { c.text },
-            DT_RIGHT,
-          );
-          x += width
-        }
-      } else if pos == 0 {
-        self.text(
-          if p.search.is_empty() {
-            "No processes recorded for this period"
-          } else {
-            "No matching processes"
-          },
-          [23, 0, w - 55, ROW],
-          0,
-          c.muted,
-          DT_LEFT,
-        )
-      }
-      self.copy(
-        out,
-        MARGIN,
-        y,
-        w - 2 * MARGIN,
-        ROW.min(l.height - FOOT - 26 - y),
-      );
-      pos += 1;
-      y += ROW;
+    self.fill(MARGIN + 1, ROWS - 1, w - 2 * MARGIN - 2, 1, c.line);
+    let end = l.height - FOOT - services::SUMMARY;
+    self.clip([
+      MARGIN + 1,
+      table + ROWS,
+      w - 2 * MARGIN - 2,
+      end - table - ROWS,
+    ]);
+    if p.visible.is_empty() {
+      self.at(table + ROWS);
+      self.text(
+        if p.search.is_empty() {
+          "No processes recorded for this period"
+        } else {
+          "No matching processes"
+        },
+        [27, 0, w - 55, ROW],
+        BODY,
+        c.muted,
+        DT_LEFT,
+      )
     }
-    self.fill(0, 0, w + 1, 27, c.panel);
-    self.fill(0, 0, w, 1, c.line);
+    let lines = (table + ROWS..end).step_by(ROW as usize);
+    for (y, &i) in lines.zip(p.visible.iter().skip(p.first)) {
+      self.at(y);
+      let r = &d.rows[i];
+      let task = &r.task;
+      let selected = Some(task.key) == p.selected || p.q.watch && p.q.run == Some(task.key);
+      if selected {
+        self.selected_row(l)
+      }
+      let mut detail = format!("PID {}", task.key.0);
+      if let Some(group) = p
+        .groups
+        .get(&*task.name)
+        .filter(|g| g.len() > 1 && g[0] == i)
+      {
+        let expanded = p.expand.contains(&*task.name) || !p.search.is_empty();
+        self.arrow(expanded, MARGIN + 8);
+        if !expanded {
+          detail = format!("×{}", group.len())
+        }
+      }
+      self.text(&task.name, [51, 0, nw - 58, ROW], BODY, c.text, DT_LEFT);
+      let sub = 60 + self.measure(&task.name);
+      self.text(&detail, [sub, 0, nw - sub - 6, ROW], SMALL, c.dim, DT_LEFT);
+      let max = r.trend.iter().copied().fold(1., f32::max);
+      let area = [nw, 4, 88, ROW - 8];
+      let points = r
+        .trend
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.is_finite())
+        .map(|(j, v)| {
+          let across = self.px(86) as f32 / (r.trend.len() - 1).max(1) as f32;
+          [
+            self.px(nw) as f32 + j as f32 * across,
+            self.px(ROW - 5) as f32 - self.px(ROW - 11) as f32 * v / max,
+          ]
+        })
+        .collect::<Vec<_>>();
+      let stroke = Stroke {
+        fill: 0.35,
+        ..Default::default()
+      };
+      self.curve(&points, area, performance::CPU, stroke);
+      let mut x = nw + 115;
+      for &i in &fields {
+        let width = field_width(i);
+        if x + width > w {
+          break;
+        }
+        if i < 6 && !selected {
+          let limit = [40., 1e9, 1e7, 1e7, 60., 60.][i];
+          self.heat(x, width, r.number(i) as f64 / limit);
+        }
+        let text = p.cell(r, i);
+        let idle = quiet(&text);
+        self.text(
+          idle.unwrap_or(&text),
+          [x, 0, width - 9, ROW],
+          BODY,
+          if i == 5 || idle.is_some() {
+            c.dim
+          } else {
+            c.text
+          },
+          DT_RIGHT,
+        );
+        x += width
+      }
+    }
     let status = format!(
       "{}   ·   {}   ·   {}",
       if p.result.recording {
-        "● Recording"
+        "Recording"
       } else {
         "Recording off"
       },
@@ -547,19 +516,8 @@ impl Painter {
       if d.points.is_empty() {
         "No records".to_string()
       } else {
-        format!("Earliest {}", stamp(d.earliest, true))
+        format!("Earliest record {}", stamp(d.earliest, true))
       }
-    );
-    self.text(
-      &status,
-      [20, 0, 386, 26],
-      1,
-      if p.result.recording {
-        0x149e58
-      } else {
-        c.muted
-      },
-      DT_LEFT,
     );
     let hint = if !p.notice.is_empty() {
       p.notice.clone()
@@ -569,18 +527,18 @@ impl Painter {
       "Damaged or unavailable frames · Some data omitted".into()
     } else if (p.hover.is_some() || p.q.to != 0) && p.current().is_none() {
       "No recording at this time".into()
-    } else if p.q.watch && p.result.watch.on && !d.rows.iter().any(|r| d.end - r.last <= 5) {
+    } else if p.q.watch && p.result.watch.on && !d.rows.iter().any(|r| d.end - r.last <= 5 * TICK) {
       "Waiting for the observed program to run".into()
     } else if d.gaps > 0 || d.partial {
       format!(
         "Gaps: {} · Incomplete recording · {} seconds covered",
-        d.gaps, d.covered
+        d.gaps,
+        d.covered / TICK as u64
       )
     } else {
-      "5-second frames   ·   Recent samples at 1 second   ·   Recording settings  •••".into()
+      "A reading every 500 ms, saved in groups of ten.".into()
     };
-    self.text(&hint, [410, 0, w - 431, 26], 1, c.muted, DT_RIGHT);
-    self.copy(out, 0, l.height - FOOT - 26, w + 1, 26);
-    self.list_footer(out, l, v, &p.result.status, "History · 1 s")
+    self.table_summary(l, &status, false, &hint);
+    self.footer(l, v, &p.result.status, "Updates every 500 ms", "")
   }
 }

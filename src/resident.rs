@@ -1,12 +1,97 @@
 use super::*;
 use components::*;
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use std::cell::RefCell;
+use windows_sys::Win32::{
+  Foundation::{CloseHandle, HANDLE},
+  System::{SystemInformation::GetTickCount64, Threading::*},
+};
 thread_local! {
   pub static CONFIG: Cell<Config> = Cell::new(Config::default());
   static WARN: Cell<[Warning; 2]> = Cell::new([Warning::default(); 2]);
   static COLOR: Cell<[u8; 2]> = const { Cell::new([0; 2]) };
   static HISTORY: Cell<[[u32; 6]; 2]> = const { Cell::new([[0; 6]; 2]) };
   static LAST: Cell<u64> = const { Cell::new(0) };
+}
+/// Each rule with how often it was applied and refused since it was loaded.
+type Counted = (rules::Rule, u32, u32);
+pub const RULES_TIMER: usize = 2;
+const RULES_MS: u32 = 1000;
+thread_local! {
+  static RULES: RefCell<Vec<Counted>> = const { RefCell::new(vec![]) };
+  /// The newest process seen, kept open so that it keeps its place in the list.
+  static NEWEST: Cell<HANDLE> = const { Cell::new(null_mut()) };
+}
+#[link(name = "ntdll")]
+extern "system" {
+  // Goes through processes oldest first. From the newest, it returns only later ones.
+  fn NtGetNextProcess(
+    process: HANDLE,
+    access: u32,
+    attributes: u32,
+    flags: u32,
+    next: *mut HANDLE,
+  ) -> i32;
+}
+/// Reads the rules and applies them to every running program. No active rule, no timer.
+pub unsafe fn load_rules(hwnd: HWND) {
+  let list: Vec<Counted> = rules::read().into_iter().map(|r| (r, 0, 0)).collect();
+  let active = list.iter().any(|r| r.0.active());
+  RULES.set(list);
+  let newest = NEWEST.replace(null_mut());
+  if !newest.is_null() {
+    CloseHandle(newest);
+  }
+  if active {
+    SetTimer(hwnd, RULES_TIMER, RULES_MS, None);
+    check_rules()
+  } else {
+    KillTimer(hwnd, RULES_TIMER);
+  }
+}
+/// Applies the rules to the programs started since the last call.
+pub unsafe fn check_rules() {
+  RULES.with_borrow_mut(|list| loop {
+    let last = NEWEST.get();
+    let mut next = null_mut();
+    if NtGetNextProcess(last, PROCESS_QUERY_LIMITED_INFORMATION, 0, 0, &mut next) != 0 {
+      break;
+    }
+    if !last.is_null() {
+      CloseHandle(last);
+    }
+    NEWEST.set(next);
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    if QueryFullProcessImageNameW(next, 0, path.as_mut_ptr(), &mut len) == 0 {
+      continue;
+    }
+    let path = &path[..len as usize];
+    let Some((rule, applied, refused)) = list
+      .iter_mut()
+      .find(|(r, ..)| r.active() && r.matches(path))
+    else {
+      continue;
+    };
+    // The open handle keeps the process ID from being used again.
+    let process = OpenProcess(PROCESS_SET_INFORMATION, 0, GetProcessId(next));
+    let ok = !process.is_null() && rule.apply(process);
+    if !process.is_null() {
+      CloseHandle(process);
+    }
+    *if ok { applied } else { refused } += 1;
+  })
+}
+/// The answer is 1 after a reload, or 1, the refused and the applied count of one rule.
+pub unsafe fn rules_message(hwnd: HWND, rule: usize) -> LRESULT {
+  if rule == 0 {
+    load_rules(hwnd);
+    return 1;
+  }
+  RULES.with_borrow(|list| {
+    list.get(rule - 1).map_or(0, |&(_, applied, refused)| {
+      1 | (refused.min(0xffff) as LRESULT) << 8 | (applied as LRESULT) << 24
+    })
+  })
 }
 pub unsafe fn widget() -> HWND {
   FindWindowW(windows_sys::core::w!("TrayPulseWidgets"), null())
@@ -46,6 +131,39 @@ pub unsafe fn hover(hwnd: HWND) {
 }
 unsafe fn shortcut(hwnd: HWND, id: i32, key: u32) -> bool {
   key == 0 || RegisterHotKey(hwnd, id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key) != 0
+}
+#[cfg(test)]
+#[test]
+fn rules_reach_each_new_program_once() {
+  use std::process::{Command, Stdio};
+  let start = |count: &str| {
+    Command::new("ping.exe")
+      .args(["-n", count, "127.0.0.1"])
+      .stdout(Stdio::null())
+      .spawn()
+      .unwrap()
+  };
+  let applied = || RULES.with_borrow(|list| list[0].1);
+  unsafe {
+    let mut rule = rules::Rule::new("PING.exe");
+    rule.priority = 1;
+    rule.efficiency = 1;
+    check_rules(); // everything already running
+    RULES.set(vec![(rule, 0, 0)]);
+    let mut first = start("1");
+    check_rules();
+    assert_eq!(applied(), 1);
+    first.wait().unwrap(); // the newest process has ended
+    check_rules();
+    assert_eq!(applied(), 1);
+    let mut second = start("30");
+    check_rules();
+    let handle = std::os::windows::io::AsRawHandle::as_raw_handle(&second);
+    let class = GetPriorityClass(handle);
+    second.kill().unwrap();
+    second.wait().unwrap();
+    assert_eq!((applied(), class), (2, IDLE_PRIORITY_CLASS));
+  }
 }
 #[cfg(test)]
 #[test]

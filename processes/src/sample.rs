@@ -77,12 +77,31 @@ pub(super) unsafe fn query_processes(buf: &mut Vec<u64>) -> Option<()> {
     buf.resize(needed as usize / 8 + 8192, 0);
   }
 }
-pub(super) fn extract_icon(image: &str) -> std::sync::Arc<Icon> {
+/// The program's own icon, or Windows' standard one when it has none or its file is
+/// out of reach. Parts of Windows that are not a program, such as System, get nothing.
+pub(super) fn program_icon(name: &str, image: &str) -> Option<std::sync::Arc<Icon>> {
+  static STANDARD: std::sync::OnceLock<std::sync::Arc<Icon>> = std::sync::OnceLock::new();
+  if !image.is_empty() && !image.starts_with(r"\\") {
+    let own = extract_icon(image, 0);
+    if own.0 != 0 {
+      return Some(own);
+    }
+  } else if !name.to_ascii_lowercase().ends_with(".exe") {
+    return None;
+  }
+  let load = || {
+    let root = std::env::var("SystemRoot").unwrap_or_default();
+    // Resource 15 is the picture Explorer shows for a program without an icon.
+    extract_icon(&format!(r"{root}\System32\imageres.dll"), -15)
+  };
+  Some(STANDARD.get_or_init(load).clone())
+}
+fn extract_icon(image: &str, index: i32) -> std::sync::Arc<Icon> {
   let mut small = null_mut();
   unsafe {
     PrivateExtractIconsW(
       super::info::wide(image).as_ptr(),
-      0,
+      index,
       16,
       16,
       &mut small,
@@ -204,7 +223,7 @@ pub struct Monitor {
   hardware: std::sync::Arc<Vec<(&'static str, String)>>,
   activity_error: Option<u32>,
   trend: HashMap<(u32, i64), f64>,
-  icons: HashMap<std::sync::Arc<str>, std::sync::Arc<Icon>>,
+  icons: HashMap<std::sync::Arc<str>, Option<std::sync::Arc<Icon>>>,
   query: isize,
   counters: [isize; 3],
   previous: HashMap<(u32, i64), [i64; 12]>,
@@ -444,16 +463,14 @@ impl Monitor {
             e.into()
           })
           .clone();
-        let icon = if apps.contains_key(&pid) && !image.is_empty() && !image.starts_with("\\\\") {
-          Some(
-            self
-              .icons
-              .entry(image.clone())
-              .or_insert_with(|| extract_icon(&image))
-              .clone(),
-          )
+        let icon = if image.is_empty() {
+          program_icon(&name, "")
         } else {
-          None
+          self
+            .icons
+            .entry(image.clone())
+            .or_insert_with(|| program_icon(&name, &image))
+            .clone()
         };
         result.rows.push(Process {
           extra,
@@ -535,9 +552,11 @@ impl Monitor {
       result.values[0] = Some(result.rows.iter().map(|p| p.cpu).sum::<f64>().min(100.));
     }
     self.extras.retain(|key, _| next.contains_key(key));
-    self
-      .icons
-      .retain(|_, icon| std::sync::Arc::strong_count(icon) > 1);
+    self.icons.retain(|_, icon| {
+      icon
+        .as_ref()
+        .is_some_and(|i| std::sync::Arc::strong_count(i) > 1)
+    });
     self.images.retain(|key, _| next.contains_key(key));
     self.previous = next;
     if let Some(trace) = &mut self.trace {
@@ -625,6 +644,17 @@ impl Monitor {
   }
 }
 
+pub struct Icon(pub usize);
+impl Drop for Icon {
+  fn drop(&mut self) {
+    if self.0 != 0 {
+      unsafe {
+        DestroyIcon(self.0 as HICON);
+      }
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -648,51 +678,5 @@ mod tests {
     assert!(expanded.rows.iter().any(|p| p.pid == me.pid));
     monitor.sample(0).unwrap();
     assert_eq!(monitor.video, [0, 0]);
-  }
-}
-pub struct Icon(pub usize);
-impl Icon {
-  // GPUI's image atlas accepts the same BGRA layout as a 32-bit Windows DIB.
-  pub fn bgra(&self) -> Option<Vec<u8>> {
-    use windows_sys::Win32::Graphics::Gdi::*;
-    if self.0 == 0 {
-      return None;
-    }
-    unsafe {
-      let mut info: BITMAPINFO = zeroed();
-      info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-      info.bmiHeader.biWidth = 16;
-      info.bmiHeader.biHeight = -16;
-      info.bmiHeader.biPlanes = 1;
-      info.bmiHeader.biBitCount = 32;
-      let dc = CreateCompatibleDC(null_mut());
-      if dc.is_null() {
-        return None;
-      }
-      let mut data = null_mut();
-      let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut data, null_mut(), 0);
-      if bmp.is_null() {
-        DeleteDC(dc);
-        return None;
-      }
-      let old = SelectObject(dc, bmp);
-      data.write_bytes(0, 1024);
-      let ok = DrawIconEx(dc, 0, 0, self.0 as HICON, 16, 16, 0, null_mut(), DI_NORMAL);
-      GdiFlush();
-      let pixels = (ok != 0).then(|| std::slice::from_raw_parts(data.cast::<u8>(), 1024).to_vec());
-      SelectObject(dc, old);
-      DeleteObject(bmp);
-      DeleteDC(dc);
-      pixels
-    }
-  }
-}
-impl Drop for Icon {
-  fn drop(&mut self) {
-    if self.0 != 0 {
-      unsafe {
-        DestroyIcon(self.0 as HICON);
-      }
-    }
   }
 }

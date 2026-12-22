@@ -5,7 +5,7 @@ fn parse_time(s: &str) -> Option<i64> {
   use windows_sys::Win32::System::Time::*;
   let s = s.trim();
   if let Ok(t) = s.parse::<i64>() {
-    return (1..=32503680000).contains(&t).then_some(t);
+    return (1..=32503680000).contains(&t).then_some(t * TICK);
   }
   let parts = s
     .split(['-', ':', ' '])
@@ -33,9 +33,8 @@ fn parse_time(s: &str) -> Option<i64> {
     {
       return None;
     }
-    let t =
-      (((ft.dwHighDateTime as i64) << 32) + ft.dwLowDateTime as i64) / 10_000_000 - 11644473600;
-    (1..=32503680000).contains(&t).then_some(t)
+    let t = (((ft.dwHighDateTime as i64) << 32) + ft.dwLowDateTime as i64) / 10_000_000 - EPOCH;
+    (1..=32503680000).contains(&t).then_some(t * TICK)
   }
 }
 unsafe fn popup(hwnd: HWND, m: HMENU) -> usize {
@@ -69,6 +68,14 @@ pub fn label(i: usize) -> &'static str {
     HEADERS[i - FIELDS]
   }
 }
+/// The two views in the toolbar, shorter when space is tight.
+pub fn views(l: Layout) -> [(i32, &'static str); 2] {
+  if l.width < 1190 {
+    [(66, "System"), (72, "Process")]
+  } else {
+    [(112, "System history"), (130, "Process observation")]
+  }
+}
 pub fn pill_width(l: Layout) -> i32 {
   (l.width - 205) / 6
 }
@@ -76,14 +83,14 @@ pub fn field_width(i: usize) -> i32 {
   if i == 19 {
     175
   } else {
-    80
+    96
   }
 }
 pub fn name_width(p: &Page, l: Layout) -> i32 {
   let count = if p.q.watch {
-    510
+    574
   } else {
-    (p.columns[p.q.range as usize].count_ones() as i32) * 80
+    (p.columns[p.q.range as usize].count_ones() as i32) * 96
   };
   (l.width - count - 145).max(190)
 }
@@ -94,7 +101,7 @@ impl Page {
     self.hover = None;
   }
   fn zoom(&mut self, center: i64, span: i64) {
-    self.q.span = span.clamp(10, 365 * 86400);
+    self.q.span = span.clamp(10 * TICK, 365 * DAY);
     self.q.end = (center + self.q.span / 2).min(now()).max(self.q.span);
     self.clear_cursor()
   }
@@ -277,7 +284,7 @@ impl Window {
       } else if let Some((a, b)) = s
         .split_once("..")
         .and_then(|(a, b)| Some((parse_time(a)?, parse_time(b)?)))
-        .filter(|(a, b)| a < b && b - a <= 365 * 86400 && *b <= now())
+        .filter(|(a, b)| a < b && b - a <= 365 * DAY && *b <= now())
       {
         p.q.end = b;
         p.q.span = b - a;
@@ -413,7 +420,7 @@ impl Window {
       }
       500..=580 => {
         if let Some(&(at, _)) = p.result.data.events.get(id - 500) {
-          p.zoom(at, 300);
+          p.zoom(at, 5 * MINUTE);
           p.q.from = at;
           p.q.to = at;
           p.q.range = false
@@ -540,7 +547,7 @@ impl Window {
               .min(p.visible.len().saturating_sub(p.slots(l)))
           }
           query = false;
-        } else if x < LEFT || lane.is_some_and(|(_, a, _)| y - a < 25) {
+        } else if x < LEFT || lane.is_some_and(|(_, a, _)| y - a < 30) {
           p.offset = p.offset.saturating_add_signed(delta).min(p.lanes.len() - 1);
           query = false
         } else {
@@ -566,10 +573,10 @@ impl Window {
             p.q.to = start.max(t);
             p.q.range = p.q.to - p.q.from > 1;
           }
-          Some(Drag::Split) => p.split = y - l.height * 64 / 100,
+          Some(Drag::Split) => p.split = y - l.height * SPLIT / 100,
           Some(Drag::Nav(start, old)) => {
             let full = (p.result.data.end.max(now()) - p.result.data.earliest).max(1);
-            p.q.end = (old + (x as i64 - start) * full / (l.width - 180).max(1) as i64)
+            p.q.end = (old + (x as i64 - start) * full / (l.width - 203).max(1) as i64)
               .clamp(p.result.data.earliest.min(now()), now());
           }
           _ => {}
@@ -620,10 +627,12 @@ impl Window {
         p.notice.clear();
         let right = msg == WM_CONTEXTMENU;
         if y < STRIP {
-          id = match l.width - x {
-            0..=45 => p.menu(hwnd, 0),
-            46..=80 => 7,
-            81..=214 => {
+          let [system, watch] = views(l).map(|v| v.0);
+          let edge = l.width - 110 - watch;
+          id = match x {
+            _ if x >= l.width - 48 => p.menu(hwnd, 0),
+            _ if x >= l.width - 88 => 7,
+            _ if (edge..l.width - 108).contains(&x) => {
               p.q.watch = true;
               p.q.run = None;
               p.sort = 19;
@@ -633,7 +642,7 @@ impl Window {
               p.clear_cursor();
               0
             }
-            215..=310 => {
+            _ if (edge - system..edge).contains(&x) => {
               p.q.watch = false;
               p.q.run = None;
               p.sort = 0;
@@ -641,7 +650,7 @@ impl Window {
               p.clear_cursor();
               0
             }
-            311..=378 => 2,
+            _ if (edge - system - 76..edge - system - 8).contains(&x) => 2,
             _ => 0,
           };
         } else if y < TOP_Y {
@@ -653,18 +662,18 @@ impl Window {
               p.drag = Some(Drag::Pill(i))
             }
           } else {
-            p.picker(hwnd, usize::from(x > l.width - 75))
+            p.picker(hwnd, usize::from(x > l.width - 78))
           }
         } else if let Some((i, a, h)) = lane {
           p.lane = i;
           if right {
             p.picker(hwnd, 2)
-          } else if y - a < 25 {
+          } else if y - a < 30 {
             if x > l.width - 45 && p.lanes.len() > 1 {
               p.lanes.remove(i);
               p.lane = 0;
               p.offset = 0
-            } else if (285..540).contains(&x) {
+            } else if (300..540).contains(&x) {
               p.picker(hwnd, 2)
             } else {
               p.drag = Some(Drag::Lane(i))
@@ -681,7 +690,7 @@ impl Window {
             p.drag = Some(Drag::Select(t))
           }
         } else if y < table {
-          if table - y < 10 {
+          if table - y < 20 {
             p.drag = Some(Drag::Split)
           } else if x < 125 || right {
             id = p.menu(hwnd, 1)
@@ -691,7 +700,7 @@ impl Window {
             p.drag = Some(Drag::Nav(x as i64, p.result.data.end));
             p.clear_cursor()
           }
-        } else if y < table + 34 {
+        } else if y < table + LINE {
           if p.q.watch {
             id = if x > l.width - 90 {
               12
@@ -703,9 +712,9 @@ impl Window {
             } else {
               0
             }
-          } else if x > l.width - 115 {
+          } else if x > l.width - 130 {
             id = p.menu(hwnd, 2)
-          } else if x > l.width - 285 {
+          } else if x > l.width - 336 {
             focus_search(self.edit);
             return;
           } else if (150..310).contains(&x) {
@@ -720,7 +729,7 @@ impl Window {
           } else {
             p.clear_cursor()
           }
-        } else if y < table + 57 {
+        } else if y < table + ROWS {
           let mut left = name_width(p, l) + 115;
           let mut sort = 99;
           for field in p.fields() {
@@ -735,8 +744,8 @@ impl Window {
           p.first = 0;
           p.rebuild();
           query = false;
-        } else if y < l.height - FOOT - 26 {
-          let pos = p.first + ((y - table - 57) / ROW) as usize;
+        } else if y < l.height - FOOT - services::SUMMARY {
+          let pos = p.first + ((y - table - ROWS) / ROW) as usize;
           if let Some(&i) = p.visible.get(pos) {
             let r = &p.result.data.rows[i];
             p.selected = Some(r.task.key);
@@ -747,11 +756,11 @@ impl Window {
             } else if p.q.watch {
               p.q.run = p.selected;
               p.q.end = r.last;
-              if p.result.watch.on && now() - r.last < 6 {
+              if p.result.watch.on && now() - r.last < 6 * TICK {
                 p.q.end = 0
               }
-            } else if x < 42 {
-              let name = r.task.name.clone();
+            } else if x < 48 {
+              let name = r.task.name.to_string();
               if !p.expand.remove(&name) {
                 p.expand.insert(name);
               }
