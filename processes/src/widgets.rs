@@ -736,7 +736,7 @@ unsafe fn open(settings: bool) {
         .spawn();
     }
   } else {
-    if IsIconic(h) != 0 {
+    if IsIconic(h) != 0 || IsWindowVisible(h) == 0 {
       ShowWindow(h, SW_RESTORE);
     }
     SetForegroundWindow(h);

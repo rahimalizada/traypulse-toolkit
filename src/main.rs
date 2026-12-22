@@ -12,6 +12,8 @@
 mod components;
 mod overlay;
 mod power;
+#[allow(dead_code)]
+mod preferences;
 #[cfg(feature = "preview")]
 mod preview;
 mod resident;
@@ -77,7 +79,28 @@ const WM_BADGE: u32 = WM_APP + 2;
 // left to restore.
 const WM_END_KEEP_ON: u32 = WM_APP + 3;
 const TIMER_ID: usize = 1;
-const REFRESH_MS: u32 = 250;
+const REFRESH_MS: [u32; 4] = [250, 500, 1000, 2000];
+thread_local! {
+  static OPEN_KEY: Cell<(i32,u8,u8)> = const { Cell::new((3,0,0)) };
+}
+unsafe fn load_preferences(hwnd: HWND) -> bool {
+  use preferences::*;
+  let p = Prefs::read().0;
+  SetTimer(hwnd, TIMER_ID, REFRESH_MS[p[TRAY_RATE] as usize], None);
+  let (id, m, k) = OPEN_KEY.get();
+  if (m, k) == (p[MODS], p[KEY]) {
+    return true;
+  }
+  let next = 7 - id;
+  if p[KEY] != 0 && RegisterHotKey(hwnd, next, p[MODS] as u32 | MOD_NOREPEAT, p[KEY] as u32) == 0 {
+    return false;
+  }
+  if k != 0 {
+    UnregisterHotKey(hwnd, id);
+  }
+  OPEN_KEY.set((next, p[MODS], p[KEY]));
+  true
+}
 const QUIT_CMD: usize = 1;
 const CORES_CMD: usize = 2; // plus the index in CORE_LABELS
 const TURN_OFF_CMD: usize = 100;
@@ -1149,8 +1172,11 @@ fn launch_processes(hwnd: HWND, kit: bool) {
       unsafe {
         let window = FindWindowW(null(), wide(title).as_ptr());
         if !window.is_null() {
-          if IsIconic(window) != 0 {
+          if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
             ShowWindow(window, SW_RESTORE);
+          }
+          if exe == "traypulse-processes.exe" {
+            PostMessageW(window, preferences::RESTORE, 0, 0);
           }
           SetForegroundWindow(window);
           return;
@@ -1200,6 +1226,8 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
   match msg {
     WM_TIMER => refresh(hwnd),
+    preferences::RELOAD => return if load_preferences(hwnd) { 1 } else { -1 },
+    WM_HOTKEY if wparam as i32 == OPEN_KEY.get().0 => launch_processes(hwnd, false),
     components::APPLY => resident::apply(hwnd),
     components::MENU => show_menu(hwnd),
     components::PANEL => resident::send(hwnd, components::PANEL),
@@ -1234,6 +1262,8 @@ unsafe extern "system" fn window_proc(
     WM_DESTROY => {
       end_keep_on(hwnd);
       RemovePropW(hwnd, windows_sys::core::w!("TrayPulse.ComponentsV1"));
+      UnregisterHotKey(hwnd, OPEN_KEY.get().0);
+      RemovePropW(hwnd, windows_sys::core::w!("TrayPulse.SettingsV1"));
       UnregisterHotKey(hwnd, TURN_OFF_HOTKEY);
       UnregisterHotKey(hwnd, 2);
       let helper = resident::widget();
@@ -1316,7 +1346,14 @@ fn main() {
     cpu_percent(); // first sample sets the baseline
     SetPropW(hwnd, windows_sys::core::w!("TrayPulse.ComponentsV1"), hwnd);
     resident::apply(hwnd);
-    SetTimer(hwnd, TIMER_ID, REFRESH_MS, None);
+    SetPropW(hwnd, windows_sys::core::w!("TrayPulse.SettingsV1"), hwnd);
+    if !load_preferences(hwnd) {
+      notify(
+        hwnd,
+        "Shortcut unavailable",
+        "Change the global shortcut in Settings.",
+      )
+    }
 
     let mut msg: MSG = zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

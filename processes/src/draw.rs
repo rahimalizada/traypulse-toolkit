@@ -3,6 +3,7 @@ use super::*;
 mod charts;
 mod components_view;
 mod connection_table;
+mod options;
 mod service_table;
 mod startup_table;
 mod timeline;
@@ -15,14 +16,25 @@ const METRICS: [(&str, u32); 5] = [
   ("GPU", 0xf14f87),
 ];
 pub fn bytes(n: f64) -> String {
-  if n >= 1073741824. {
-    format!("{:.1} GB", n / 1073741824.)
-  } else if n >= 1048576. {
-    format!("{:.1} MB", n / 1048576.)
-  } else if n >= 1024. {
-    format!("{:.0} KB", n / 1024.)
-  } else {
-    format!("{n:.0} B")
+  let (base, units) = unit_base();
+  for i in (1..=3).rev() {
+    let d = base.powi(i);
+    if n >= d {
+      let u = units[i as usize];
+      return if i == 1 {
+        format!("{:.0} {u}", n / d)
+      } else {
+        format!("{:.1} {u}", n / d)
+      };
+    }
+  }
+  format!("{n:.0} B")
+}
+fn unit_base() -> (f64, [&'static str; 4]) {
+  match settings::pref(preferences::UNITS) {
+    1 => (1000., ["B", "kB", "MB", "GB"]),
+    2 => (1024., ["B", "KiB", "MiB", "GiB"]),
+    _ => (1024., ["B", "KB", "MB", "GB"]),
   }
 }
 
@@ -59,7 +71,22 @@ fn colors() -> Colors {
       &mut 4,
     );
   }
-  if light == 0 {
+  unsafe {
+    if settings::high_contrast() {
+      let color = |i| GetSysColor(i).swap_bytes() >> 8;
+      return Colors {
+        base: color(COLOR_WINDOW),
+        panel: color(COLOR_WINDOW),
+        line: color(COLOR_WINDOWTEXT),
+        text: color(COLOR_WINDOWTEXT),
+        muted: color(COLOR_WINDOWTEXT),
+        selected: color(COLOR_BTNFACE),
+      };
+    }
+  }
+  if settings::pref(preferences::THEME) == 2
+    || light == 0 && settings::pref(preferences::THEME) == 0
+  {
     Colors {
       base: 0x171a20,
       panel: 0x21252c,
@@ -128,18 +155,29 @@ impl Painter {
     let dc = CreateCompatibleDC(null_mut());
     SetBkMode(dc, TRANSPARENT as i32);
     SelectObject(dc, GetStockObject(DC_PEN));
+    let ui_name = info::wide(&settings::family(preferences::FONT));
+    let mono_name = info::wide(&settings::family(preferences::MONO));
+    let family = ui_name.as_ptr();
+    let mono = mono_name.as_ptr();
     let fonts = [
-      (12, 400, w!("Segoe UI")),
-      (11, 400, w!("Segoe UI")),
-      (13, 500, w!("Segoe UI")),
+      (12, 400, family),
+      (11, 400, family),
+      (13, 500, family),
       (28, 300, w!("Segoe UI Light")),
-      (16, 500, w!("Segoe UI")),
+      (16, 500, family),
       (14, 400, w!("Segoe MDL2 Assets")),
-      (12, 400, w!("Consolas")),
+      (12, 400, mono),
     ]
     .map(|(size, weight, face)| {
       CreateFontW(
-        -scale(size, dpi),
+        -scale(
+          if size == 14 {
+            size
+          } else {
+            (size * (11 + settings::pref(preferences::SIZE) as i32) + 6) / 12
+          },
+          dpi,
+        ),
         0,
         0,
         0,
@@ -317,14 +355,15 @@ impl Painter {
         DT_RIGHT,
       );
       let value = v.sample.values[i];
+      let (base, units) = unit_base();
       let number = value.map_or("—".to_string(), |n| match i {
-        1 => format!("{:.1}", n / 1073741824.),
-        2 | 3 => format!("{:.1}", n / 1048576.),
+        1 => format!("{:.1}", n / base.powi(3)),
+        2 | 3 => format!("{:.1}", n / base.powi(2)),
         _ => format!("{n:.0}"),
       });
       let unit = match i {
         1 => format!("/ {}", bytes(max)),
-        2 | 3 => "MB/s".into(),
+        2 | 3 => format!("{}/s", units[2]),
         _ => "%".into(),
       };
       self.text(&number, [x + 11, 23, w - 22, 36], 3, c.text, DT_LEFT);
@@ -347,11 +386,17 @@ impl Painter {
       SetDCPenColor(self.dc, rgb(color));
       let mut points = [POINT { x: 0, y: 0 }; 60];
       let mut len = 0;
-      for (j, values) in v.history.iter().enumerate() {
+      let count = match settings::pref(preferences::CHARTS) {
+        1 => 30,
+        2 => continue,
+        _ => 60,
+      };
+      let n = v.history.len().min(count);
+      for (j, values) in v.history.iter().skip(v.history.len() - n).enumerate() {
         if let Some(value) = values[i] {
           let start = if i == 0 { 98 } else { w / 2 };
-          let xx =
-            self.px(x + start) + (60 - v.history.len() + j) as i32 * self.px(w - start - 2) / 59;
+          let xx = self.px(x + start)
+            + (count - n + j) as i32 * self.px(w - start - 2) / (count as i32 - 1);
           let yy = self.px(81) - (self.px(44) as f64 * (value / max).clamp(0., 1.)) as i32;
           points[len] = POINT { x: xx, y: yy };
           len += 1;
@@ -704,11 +749,11 @@ impl Painter {
     IntersectClipRect(
       out,
       self.px(left),
-      self.px(HEADER),
+      self.px(l.header()),
       self.px(left + l.panel),
       self.px(bottom),
     );
-    let mut y = HEADER;
+    let mut y = l.header();
     while y < bottom {
       self.fill(left, 0, l.panel, 119, c.panel);
       self.fill(left, 0, 1, 119, c.line);
@@ -733,11 +778,11 @@ impl Painter {
       c.text,
       DT_CENTER,
     );
-    self.copy(out, x, HEADER, l.panel - 30, 44);
+    self.copy(out, x, l.header(), l.panel - 30, 44);
     IntersectClipRect(
       out,
       self.px(left),
-      self.px(HEADER + 44),
+      self.px(l.header() + 44),
       self.px(left + l.panel),
       self.px(bottom),
     );
@@ -759,10 +804,10 @@ impl Painter {
       0
     };
     self.detail_height = 54 + tips + items.iter().map(|(label, _)| height(label)).sum::<i32>();
-    y = HEADER + 44
+    y = l.header() + 44
       - v
         .side_offset
-        .min((self.detail_height - (bottom - HEADER)).max(0));
+        .min((self.detail_height - (bottom - l.header())).max(0));
     if chart {
       self.fill(x, 0, l.panel - 30, 66, c.base);
       for (i, label) in ["CPU", "Memory"].iter().enumerate() {
@@ -785,7 +830,13 @@ impl Painter {
     } else if tips > 0 {
       self.fill(x, 0, l.panel - 30, tips, c.panel);
       self.tile([x, 0, l.panel - 30, tips - 7], 10, c.panel, c.line);
-      self.text("\u{EA80}", [x + 10, 0, 20, 28], 5, 0x1684ef, DT_LEFT);
+      self.text(
+        "\u{EA80}",
+        [x + 10, 0, 20, 28],
+        5,
+        settings::accent(),
+        DT_LEFT,
+      );
       self.text("Tips", [x + 30, 0, 84, 28], 0, c.muted, DT_LEFT);
       self.text(
         if v.tips_hidden { "⌄" } else { "⌃" },
@@ -807,7 +858,7 @@ impl Painter {
             icon,
             [x + 10, 26 + j as i32 * 21, 18, 20],
             5,
-            0x1684ef,
+            settings::accent(),
             DT_LEFT,
           );
           self.text(
@@ -824,7 +875,7 @@ impl Painter {
     }
     for (i, (label, value)) in items.iter().enumerate() {
       let h = height(label);
-      if y + h > HEADER + 44 && y < bottom {
+      if y + h > l.header() + 44 && y < bottom {
         self.fill(x, 0, l.panel - 30, h + 1, c.panel);
         let icon = match *label {
           "Processor" => 0,
@@ -873,10 +924,11 @@ impl Painter {
     out: HDC,
     l: Layout,
     v: &View,
-    (page, timeline, settings): (
+    (page, timeline, settings, options): (
       Option<&performance::Page>,
       Option<&history::Page>,
       Option<&components::Page>,
+      Option<&settings::Page>,
     ),
     services: Option<&services::Page>,
     (startup, connection): (Option<&startup::Page>, Option<&connections::Page>),
@@ -925,45 +977,51 @@ impl Painter {
     }
     self.text("TrayPulse", [39, 0, 130, 37], 2, c.text, DT_LEFT);
     let center = l.width / 2;
-    self.tile(
-      [center - 155, 6, 310, 26],
-      5,
-      c.panel,
-      if empty { c.line } else { 0x1684ef },
-    );
-    self.text("\u{E721}", [center - 152, 6, 24, 26], 5, c.muted, DT_CENTER);
-    if empty {
+    if options.is_none()
+      && (settings::pref(preferences::VISIBLE) == 0
+        || !empty
+        || IsWindowVisible(GetDlgItem(GetActiveWindow(), 1)) != 0)
+    {
+      self.tile(
+        [center - 155, 6, 310, 26],
+        5,
+        c.panel,
+        if empty { c.line } else { settings::accent() },
+      );
+      self.text("\u{E721}", [center - 152, 6, 24, 26], 5, c.muted, DT_CENTER);
+      if empty {
+        self.text(
+          if settings.is_some() {
+            "Search this section"
+          } else if timeline.is_some() {
+            "Search recorded processes"
+          } else if connection.is_some() {
+            "Port, address or process, e.g. 8080"
+          } else if startup.is_some() {
+            "Search name, publisher or command"
+          } else if let Some(s) = services {
+            s.column
+              .map_or("Search name, description or PID", |i| services::COLUMNS[i])
+          } else if page.is_some() {
+            "Search devices or addresses"
+          } else {
+            "Search name, PID, path or service"
+          },
+          [center - 128, 6, 230, 26],
+          0,
+          c.muted,
+          DT_LEFT,
+        );
+      }
+      self.tile([center + 108, 11, 41, 16], 4, c.panel, c.line);
       self.text(
-        if settings.is_some() {
-          "Search this section"
-        } else if timeline.is_some() {
-          "Search recorded processes"
-        } else if connection.is_some() {
-          "Port, address or process, e.g. 8080"
-        } else if startup.is_some() {
-          "Search name, publisher or command"
-        } else if let Some(s) = services {
-          s.column
-            .map_or("Search name, description or PID", |i| services::COLUMNS[i])
-        } else if page.is_some() {
-          "Search devices or addresses"
-        } else {
-          "Search name, PID, path or service"
-        },
-        [center - 128, 6, 230, 26],
-        0,
+        if empty { "Ctrl+F" } else { "×" },
+        [center + 108, 10, 41, 17],
+        1,
         c.muted,
-        DT_LEFT,
+        DT_CENTER,
       );
     }
-    self.tile([center + 108, 11, 41, 16], 4, c.panel, c.line);
-    self.text(
-      if empty { "Ctrl+F" } else { "×" },
-      [center + 108, 10, 41, 17],
-      1,
-      c.muted,
-      DT_CENTER,
-    );
     for (i, s) in ["\u{E8BB}", "\u{E922}", "\u{E921}", "\u{E718}"]
       .iter()
       .enumerate()
@@ -972,14 +1030,20 @@ impl Painter {
         s,
         [l.width - 38 * (i as i32 + 1), 0, 38, 30],
         5,
-        if i == 3 && v.pinned { 0x1684ef } else { c.text },
+        if i == 3 && v.pinned {
+          settings::accent()
+        } else {
+          c.text
+        },
         DT_CENTER,
       );
     }
     let mut left = MARGIN;
-    for (name, width) in tabs(l.width) {
+    for (i, (name, width)) in tabs(l.width).enumerate() {
       let selected = name
-        == if settings.is_some() {
+        == if options.is_some() {
+          "Settings"
+        } else if settings.is_some() {
           "Components"
         } else if timeline.is_some() {
           "History"
@@ -994,17 +1058,74 @@ impl Painter {
         } else {
           "Processes"
         };
+      if settings::rail() > 0 {
+        let save = SaveDC(out);
+        SetViewportOrgEx(out, 0, 0, null_mut());
+        let y = 38 + i as i32 * 38;
+        if i == 0 {
+          SetDCBrushColor(out, rgb(c.panel));
+          FillRect(
+            out,
+            &RECT {
+              left: 0,
+              top: 0,
+              right: self.px(42),
+              bottom: self.px(l.height + 1),
+            },
+            GetStockObject(DC_BRUSH),
+          );
+        }
+        if selected {
+          SetDCBrushColor(out, rgb(settings::accent()));
+          FillRect(
+            out,
+            &RECT {
+              left: 0,
+              top: self.px(y + 9),
+              right: self.px(3),
+              bottom: self.px(y + 29),
+            },
+            GetStockObject(DC_BRUSH),
+          );
+        }
+        SetBkMode(out, TRANSPARENT as i32);
+        SelectObject(out, self.fonts[5]);
+        SetTextColor(out, rgb(if selected { settings::accent() } else { c.text }));
+        DrawTextW(
+          out,
+          info::wide(settings::ICONS[i]).as_ptr(),
+          -1,
+          &mut RECT {
+            left: 0,
+            top: self.px(y),
+            right: self.px(42),
+            bottom: self.px(y + 38),
+          },
+          DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        RestoreDC(out, save);
+        continue;
+      }
       self.text(
-        name,
+        settings::tr(i),
         [left, 35, width, 30],
         0,
         if selected { c.text } else { c.muted },
         DT_CENTER,
       );
       if selected {
-        self.tile([left + width / 2 - 7, 60, 14, 3], 3, 0x1584ee, 0x1584ee);
+        self.tile(
+          [left + width / 2 - 7, 60, 14, 3],
+          3,
+          settings::accent(),
+          settings::accent(),
+        );
       }
       left += width;
+    }
+    if let Some(p) = options {
+      self.options_view(out, l, v, p);
+      return;
     }
     if let Some(p) = settings {
       self.components_view(out, l, v, p);
@@ -1056,17 +1177,19 @@ impl Painter {
         s,
         [l.width - right - 14, 38, 28, 25],
         5,
-        if active { 0x1684ef } else { c.text },
+        if active { settings::accent() } else { c.text },
         DT_CENTER,
       );
     }
     self.copy(out, 0, 0, l.width + 1, STRIP);
-    self.cards(l, v);
-    self.copy(out, 0, STRIP, l.width + 1, HEADER - STRIP);
+    if l.header() > STRIP {
+      self.cards(l, v);
+      self.copy(out, 0, STRIP, l.width + 1, HEADER - STRIP);
+    }
     self.fill(MARGIN, 0, l.end + BAR - MARGIN, TOP - HEADER + 1, c.panel);
     self.heading(l, v);
-    self.copy(out, MARGIN, HEADER, l.end + BAR - MARGIN, TOP - HEADER);
-    let mut y = TOP;
+    self.copy(out, MARGIN, l.header(), l.end + BAR - MARGIN, TOP - HEADER);
+    let mut y = l.top();
     let mut index = v.first as usize;
     while y < bottom {
       self.fill(MARGIN, 0, l.end - MARGIN, ROW + 1, c.panel);
@@ -1118,7 +1241,7 @@ impl Painter {
     );
     let x = l.width - 248;
     self.tile([x, 4, 132, 16], 14, c.base, c.line);
-    self.tile([x + 7, 10, 5, 5], 5, 0x1684ef, 0x1684ef);
+    self.tile([x + 7, 10, 5, 5], 5, settings::accent(), settings::accent());
     self.text(v.cadence(), [x + 16, 0, 114, FOOT], 1, c.muted, DT_LEFT);
     self.tile([x + 140, 4, 98, 16], 14, c.base, c.line);
     self.text(v.access(), [x + 140, 0, 98, FOOT], 1, c.muted, DT_CENTER);

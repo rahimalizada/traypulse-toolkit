@@ -55,8 +55,19 @@ pub fn start(kit: bool) -> Option<Instance> {
         CloseHandle(handle);
       }
       if !hwnd.is_null() {
-        if IsIconic(hwnd) != 0 {
+        if IsIconic(hwnd) != 0 || (!kit && IsWindowVisible(hwnd) == 0) {
           ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        if !kit {
+          if let Some(page) = match std::env::args().nth(1).as_deref() {
+            Some("--components") => Some(6),
+            Some("--settings") => Some(7),
+            _ => None,
+          } {
+            PostMessageW(hwnd, super::preferences::OPTIONS, page, 0);
+          } else {
+            PostMessageW(hwnd, super::preferences::RESTORE, 0, 0);
+          }
         }
         SetForegroundWindow(hwnd);
       }
@@ -86,6 +97,9 @@ impl Elevation {
     token() == Some(false) && run()
   }
   pub fn restart(&mut self, error: Option<u32>) -> bool {
+    if super::settings::pref(super::preferences::ELEVATE) == 0 {
+      return false;
+    }
     self.request(error, elevated, || {
       if std::env::args_os()
         .skip(1)

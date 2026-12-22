@@ -41,7 +41,7 @@ Left-click remembers that choice and falls back to Win32 if GPUI is absent.
 Both windows share saved columns, focus lists, process data and actions.
 The default build, installers and Store package remain Win32-only.
 
-Both windows open on **Processes**. Win32 also has **Performance**, **Services**, **Startup**, **Connections**, **History** and **Components** tabs.
+Both windows open on **Processes**. Win32 also has **Performance**, **Services**, **Startup**, **Connections**, **History**, **Components** and **Settings** tabs.
 The other tabs are disabled. Click **Processes** to choose Apps, Tree, List or Users.
 The first three toolbar buttons switch directly between Apps, Tree and
 List. The fourth opens Columns. The three-dot button opens Tools.
@@ -240,6 +240,32 @@ executable to pick them up.
 The panel and monitors share one on-demand Win32 companion. Closing the panel
 releases its process snapshots. The companion exits when no cards or monitors
 remain open, or when the tray exits.
+
+## Settings (Win32)
+
+Press **Ctrl+8** or run `traypulse-processes.exe --settings`. Ctrl+1 through
+Ctrl+8 switch pages. Search with Ctrl+F, use Tab and the arrow keys to move
+between settings, and press Enter to choose. F1 shows keyboard help.
+
+- Choose the language for navigation and Settings labels, regional date and
+  time formats, byte units, theme, accent, interface size and installed fonts.
+  Some descriptions, dialogs and other pages remain in English. Windows
+  controls high contrast, graphics adapter selection and backdrop availability.
+- Choose the startup page, tray return behavior and refresh rates. The global
+  shortcut and optional close-to-tray mode use the matching tray executable.
+  The default closes the companion and releases its resources. A hidden
+  companion keeps its state and pauses normal sampling. Elevated windows exit
+  on close. Explicit recording and watches have their own lifecycle.
+- To record a shortcut, choose **Keyboard shortcuts → Global shortcut** and
+  press Ctrl or Alt with a letter, number or F1–F11. Esc cancels and Delete
+  clears it. Windows reserves some combinations.
+- Import and export use a versioned `.tpsettings` file. Import validates the
+  file before asking to replace portable preferences. Sign-in registration,
+  privilege requests, global shortcuts, tray icon configuration, process
+  lists, history, notes and rules stay local. Resetting Settings keeps sign-in
+  registration, Components, saved column layouts and history.
+- **Data and history** and **Rules** open the existing History controls.
+  AI access remains off. Updates opens the project releases page on demand.
 
 ## Keep monitor on
 

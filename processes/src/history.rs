@@ -65,10 +65,7 @@ pub fn stamp(t: i64, long: bool) -> String {
     {
       return "—".into();
     }
-    let clock = format!(
-      "{:02}:{:02}:{:02}",
-      local.wHour, local.wMinute, local.wSecond
-    );
+    let clock = super::settings::clock(&local);
     if !long {
       return clock;
     }
@@ -77,10 +74,8 @@ pub fn stamp(t: i64, long: bool) -> String {
     let offset = (((converted.dwHighDateTime as i64) << 32) + converted.dwLowDateTime as i64 - v)
       / 600_000_000;
     format!(
-      "{:04}-{:02}-{:02} {clock} {:+03}:{:02}",
-      local.wYear,
-      local.wMonth,
-      local.wDay,
+      "{} {clock} {:+03}:{:02}",
+      super::settings::date(&local),
       offset / 60,
       offset.abs() % 60
     )
