@@ -5,6 +5,13 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.14.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.13.1...v0.14.0) (2026-12-22)
+
+
+### Features
+
+* **app:** drive temperature, gap reasons, hidden programs and keys ([#32](https://github.com/rahimalizada/traypulse-toolkit/issues/32)) ([c0b9e43](https://github.com/rahimalizada/traypulse-toolkit/commit/c0b9e43d96cc4ea981b9577f9ca901cb782a22977e395fb76abee7918a1f6553))
+
 ## [0.13.1](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.13.0...v0.13.1) (2026-12-22)
 
 
