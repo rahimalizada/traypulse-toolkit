@@ -5,6 +5,13 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.14.1](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.14.0...v0.14.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **app:** CPU chart without holes and the real processor speed ([#34](https://github.com/rahimalizada/traypulse-toolkit/issues/34)) ([d48e3d0](https://github.com/rahimalizada/traypulse-toolkit/commit/d48e3d02b294af646a632c5b03f6aea6f1765db6468b80aaabffc1394f290503))
+
 ## [0.14.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.13.1...v0.14.0) (2026-12-22)
 
 
