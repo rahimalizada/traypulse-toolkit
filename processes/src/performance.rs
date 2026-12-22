@@ -54,9 +54,10 @@ impl Chart {
     let Some(n) = v else { return "—".into() };
     match self.unit {
       "bytes" => bytes(n),
-      "B/s" => metric(2, Some(n)),
+      "B/s" => metric(if self.color == NETWORK { 3 } else { 2 }, Some(n)),
       "%" => format!("{n:.0}%"),
       "MHz" => format!("{:.2} GHz", n / 1000.),
+      "°C" => format!("{n:.0} °C"),
       unit => format!("{n:.1} {unit}"),
     }
   }
@@ -139,6 +140,10 @@ impl Sampler {
             ][..],
           ),
           (
+            "Processor Information(_Total)",
+            &["% C1 Time", "% C2 Time", "% C3 Time"][..],
+          ),
+          (
             "PhysicalDisk(*)",
             &[
               "Disk Read Bytes/sec",
@@ -184,7 +189,9 @@ impl Sampler {
                 ("GPU Adapter Memory(*)", "Dedicated Usage") => 10,
                 _ => continue,
               };
-              if mask & (1 << metric) == 0 {
+              // Drive temperature needs a counter to learn which drives there are.
+              let heat = metric == 3 && mask & (1 << 12) != 0;
+              if mask & (1 << metric) == 0 && !heat {
                 continue;
               }
             }
@@ -216,6 +223,19 @@ impl Sampler {
       .filter(|(_, n)| n.is_finite())
       .collect()
   }
+  fn single(&self, name: &str) -> Option<f64> {
+    unsafe {
+      let mut value: PDH_FMT_COUNTERVALUE = zeroed();
+      (PdhGetFormattedCounterValue(
+        *self.counters.get(name)?,
+        PDH_FMT_DOUBLE,
+        null_mut(),
+        &mut value,
+      ) == 0
+        && value.CStatus <= 1)
+        .then_some(value.Anonymous.doubleValue)
+    }
+  }
   fn memory(&mut self) -> Reading {
     let mut d = Reading::new("memory", "Memory", MEMORY);
     unsafe {
@@ -243,17 +263,7 @@ impl Sampler {
           metric(1, size(p.CommitPeak))
         ));
       }
-      let single = |name: &str| {
-        let mut value: PDH_FMT_COUNTERVALUE = zeroed();
-        (PdhGetFormattedCounterValue(
-          *self.counters.get(name)?,
-          PDH_FMT_DOUBLE,
-          null_mut(),
-          &mut value,
-        ) == 0
-          && value.CStatus <= 1)
-          .then_some(value.Anonymous.doubleValue)
-      };
+      let single = |name: &str| self.single(name);
       d.add(
         "Standby",
         [
@@ -373,6 +383,22 @@ impl Sampler {
       d.details
         .push(format!("Average processor frequency {speed:.0} MHz"));
     }
+    for (class, name) in [("P", "P-cores"), ("E", "E-cores")] {
+      let classes = &self.hardware.classes;
+      let speeds = freq.iter().filter(|(k, _)| classes.get(*k) == Some(&class));
+      let (n, sum) = speeds.fold((0, 0.), |(n, sum), (_, v)| (n + 1, sum + v));
+      if n > 0 {
+        d.details
+          .push(format!("{name} average {:.2} GHz", sum / n as f64 / 1000.));
+      }
+    }
+    if let [Some(a), Some(b), Some(c)] =
+      ["% C1 Time", "% C2 Time", "% C3 Time"].map(|n| self.single(n))
+    {
+      d.details.push(format!(
+        "Time in idle states  C1 {a:.0}% · C2 {b:.0}% · C3 {c:.0}%"
+      ));
+    }
     d
   }
   fn disks(&mut self, physical: bool, details: bool, devices: &mut Vec<Reading>) {
@@ -412,6 +438,7 @@ impl Sampler {
       let label = format!("{} {name}", if physical { "Disk" } else { "Volume" });
       let mut d = Reading::new(&label, &label, DISK);
       let get = |m: &Values| m.get(name).copied();
+      let mut heat = None;
       d.add(
         "Throughput",
         get(&r).zip(get(&w)).map(|(a, b)| a + b),
@@ -430,7 +457,9 @@ impl Sampler {
           .and_then(|v| v.parse::<u32>().ok())
         {
           if details {
-            d.details.extend(self.hardware.disk(index));
+            let (lines, value) = self.hardware.disk(index);
+            d.details.extend(lines);
+            heat = value;
           }
         }
       } else {
@@ -439,6 +468,9 @@ impl Sampler {
       d.add("Read", get(&r), "B/s");
       d.add("Write", get(&w), "B/s");
       d.add("Response time", get(&delay).map(|v| v * 1000.), "ms");
+      if heat.is_some() {
+        d.add("Temperature", heat, "°C");
+      }
       devices.push(d);
     }
   }
@@ -508,7 +540,7 @@ impl Sampler {
       }
       if let Some((name, driver)) = adapter {
         d.details.push(name.clone());
-        d.details.push(driver.clone());
+        d.details.extend(driver.iter().cloned());
       } else {
         d.details.push("Adapter name unavailable".into());
       }
@@ -529,8 +561,8 @@ impl Sampler {
     if has(5) {
       devices.push(self.cpu())
     }
-    if has(3) || has(6) || has(7) {
-      self.disks(true, false, &mut devices)
+    if has(3) || has(6) || has(7) || has(12) {
+      self.disks(true, has(12), &mut devices)
     }
     if has(8) || has(9) {
       self.hardware.network(at, &mut devices)

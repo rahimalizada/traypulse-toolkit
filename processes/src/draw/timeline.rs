@@ -167,6 +167,14 @@ impl Painter {
             for gap in (px..x).step_by(8) {
               self.fill(gap, b, 1, chart, c.line)
             }
+            if let Some(why) = reason(f.flags) {
+              let w = self.wide(why, SMALL) + 16;
+              if x - px > w + 8 {
+                let area = [(px + x - w) / 2, b + chart / 2 - 11, w, 22];
+                self.tile(area, 7, c.field, c.line);
+                self.text(why, area, SMALL, c.muted, DT_CENTER);
+              }
+            }
           }
         }
         if s == 0 && p.peaks {
@@ -237,7 +245,7 @@ impl Painter {
       if pw > 119 {
         let left = 33 + self.measure(n);
         self.text(
-          &value(p.current().map_or(NA, |f| f.core[i]), UNITS[i]),
+          &value(p.current().map_or(NA, |f| f.core[i]), unit(NAMES[i])),
           [x + left, 0, pw - left - 8, 30],
           BODY,
           c.text,
@@ -526,7 +534,10 @@ impl Painter {
     } else if d.bad {
       "Damaged or unavailable frames · Some data omitted".into()
     } else if (p.hover.is_some() || p.q.to != 0) && p.current().is_none() {
-      "No recording at this time".into()
+      match p.missing() {
+        Some(why) => format!("No recording at this time · {why}"),
+        None => "No recording at this time".into(),
+      }
     } else if p.q.watch && p.result.watch.on && !d.rows.iter().any(|r| d.end - r.last <= 5 * TICK) {
       "Waiting for the observed program to run".into()
     } else if d.gaps > 0 || d.partial {

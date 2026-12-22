@@ -15,7 +15,7 @@ pub const HOLD: usize = 6;
 pub const HIGH: usize = 7;
 #[cfg(test)]
 pub const CRITICAL: usize = 8;
-pub const METRICS: usize = 12;
+pub const METRICS: usize = 13;
 pub const DESK: usize = HIGH + 2 * METRICS;
 pub const BAR: usize = DESK + 15 + METRICS;
 pub const LOCK: usize = BAR + 15 + METRICS;
@@ -60,12 +60,27 @@ impl Config {
         &mut len,
       )
     } != 0
-      || len != COUNT as u32
+      || !c.upgrade(len as usize)
       || !c.valid()
     {
       return Self::default();
     }
     c
+  }
+  /// Makes room for drive temperature in a choice saved by 0.13.1 or earlier.
+  fn upgrade(&mut self, len: usize) -> bool {
+    if len == COUNT {
+      return true;
+    }
+    let old = std::mem::replace(&mut self.0, [0; COUNT]);
+    let (mut from, mut to) = (0, 0);
+    // Everything up to the last limit, each monitor, then the position lock.
+    for (size, new) in [(HIGH + 24, 2), (27, 1), (27, 1), (1, 0)] {
+      self.0[to..to + size].copy_from_slice(&old[from..from + size]);
+      from += size;
+      to += size + new;
+    }
+    len == from
   }
   pub fn valid(&self) -> bool {
     let a = self.0;
@@ -149,6 +164,17 @@ mod tests {
     assert_eq!(c.0[DESK] + c.0[BAR], 0);
     c.0[HOLD] = 255;
     assert!(!c.valid());
+  }
+  #[test]
+  fn choices_from_earlier_releases_are_kept() {
+    let mut c = Config([0; COUNT]);
+    c.0[..86].copy_from_slice(&std::array::from_fn::<u8, 86, _>(|i| i as u8 + 1));
+    assert!(c.upgrade(86));
+    assert_eq!(c.0[HIGH..HIGH + 2], [8, 9]);
+    assert_eq!(c.0[DESK - 3..DESK + 1], [31, 0, 0, 32]);
+    assert_eq!(c.0[BAR - 2..BAR + 1], [58, 0, 59]);
+    assert_eq!(c.0[LOCK - 2..], [85, 0, 86]);
+    assert!(!c.upgrade(40));
   }
   #[test]
   fn sustained_and_recovered() {

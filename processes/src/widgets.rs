@@ -83,6 +83,8 @@ struct State {
 }
 impl State {
   unsafe fn sample(&mut self) {
+    // The main window can change the units at any time.
+    settings::initialize();
     let (mut idle, mut kernel, mut user) = (zeroed(), zeroed(), zeroed());
     let mut total = 0.;
     let mut mem: MEMORYSTATUSEX = zeroed();

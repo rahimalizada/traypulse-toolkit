@@ -19,8 +19,10 @@ TrayPulse Toolkit collects no personal information and no other data.
   History → ••• deletes recordings.
 - Files you export or copy hold what you chose to export or copy.
 - All of this stays on your PC. Uninstalling removes the settings in the
-  registry. Delete the `TrayPulse Toolkit` folder, and any History folder you
-  picked, to remove the rest.
+  registry, and the setup's uninstaller asks whether to delete the
+  `TrayPulse Toolkit` folder too. A silent uninstall, the portable exe and the
+  Store version do not ask: delete that folder yourself. Any History folder you
+  picked elsewhere is always kept until you delete it.
 - It never connects to the internet and sends nothing to anyone, the developer
   included. Links, such as Releases, open in your browser when you click them.
 - It has no account, no ads, no analytics and no crash reporting.

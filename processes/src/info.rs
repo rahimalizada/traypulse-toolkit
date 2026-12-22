@@ -17,7 +17,7 @@ pub fn wide(s: &str) -> Vec<u16> {
 pub fn string(s: &[u16]) -> String {
   String::from_utf16_lossy(s.split(|&v| v == 0).next().unwrap_or_default())
 }
-fn ticks(t: FILETIME) -> i64 {
+pub fn ticks(t: FILETIME) -> i64 {
   ((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64
 }
 pub fn now() -> i64 {

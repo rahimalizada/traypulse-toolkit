@@ -10,13 +10,13 @@ use windows_sys::Win32::{
 #[derive(Default)]
 pub(super) struct Hardware {
   pub cpu: String,
-  pub adapters: HashMap<String, (String, String)>,
+  pub adapters: HashMap<String, (String, Vec<String>)>,
   pub cache: String,
   pub topology: String,
   pub classes: HashMap<String, &'static str>,
   pub modules: Vec<String>,
   batteries: Option<(Instant, Vec<String>)>,
-  disks: HashMap<u32, (Instant, Vec<String>)>,
+  disks: HashMap<u32, (Instant, Vec<String>, Option<f64>)>,
   addresses: HashMap<u64, Vec<String>>,
   refresh: Option<Instant>,
   previous: HashMap<u64, (Instant, u64, u64)>,
@@ -45,21 +45,34 @@ impl Hardware {
           h.modules = modules(&buf[8..]);
         }
       }
+      let mut installed = 0;
+      let mut usable: MEMORYSTATUSEX = zeroed();
+      usable.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+      if GetPhysicallyInstalledSystemMemory(&mut installed) != 0
+        && GlobalMemoryStatusEx(&mut usable) != 0
+      {
+        let reserved = (installed * 1024).saturating_sub(usable.ullTotalPhys);
+        h.modules.push(format!(
+          "Hardware reserved {}",
+          metric(1, Some(reserved as f64))
+        ));
+      }
     }
     if h.modules.is_empty() {
       h.modules.push("Memory module details unavailable".into());
     }
     h
   }
-  pub fn disk(&mut self, n: u32) -> Vec<String> {
-    if let Some((t, lines)) = self.disks.get(&n) {
-      if t.elapsed().as_secs() < 60 {
-        return lines.clone();
+  /// What a drive says about itself, and its temperature in °C.
+  pub fn disk(&mut self, n: u32) -> (Vec<String>, Option<f64>) {
+    if let Some((t, lines, heat)) = self.disks.get(&n) {
+      if t.elapsed().as_secs() < if heat.is_some() { 10 } else { 60 } {
+        return (lines.clone(), *heat);
       }
     }
-    let lines = disk_info(n);
-    self.disks.insert(n, (Instant::now(), lines.clone()));
-    lines
+    let (lines, heat) = disk_info(n);
+    self.disks.insert(n, (Instant::now(), lines.clone(), heat));
+    (lines, heat)
   }
   pub fn network(&mut self, at: Instant, devices: &mut Vec<Reading>) {
     if self
@@ -325,6 +338,14 @@ fn addresses() -> Option<HashMap<u64, Vec<String>>> {
     }
     while let Some(a) = ptr.as_ref() {
       let list = map.entry(a.Luid.Value).or_insert_with(Vec::new);
+      let mac = a
+        .PhysicalAddress
+        .iter()
+        .take(a.PhysicalAddressLength as usize);
+      let mac: Vec<_> = mac.map(|b| format!("{b:02X}")).collect();
+      if !mac.is_empty() {
+        list.push(format!("MAC   {}", mac.join("-")));
+      }
       let mut current = a.FirstUnicastAddress;
       while let Some(ip) = current.as_ref() {
         let addr = ip.Address.lpSockaddr;
@@ -391,7 +412,7 @@ fn cache_info() -> String {
 }
 
 // Match PDH's LUID to a Windows adapter. Never assume display order equals counter order.
-fn adapters() -> HashMap<String, (String, String)> {
+fn adapters() -> HashMap<String, (String, Vec<String>)> {
   use windows_sys::Wdk::Graphics::Direct3D::*;
   let mut names = HashMap::new();
   unsafe {
@@ -431,9 +452,13 @@ fn adapters() -> HashMap<String, (String, String)> {
           "Driver version unavailable".into()
         };
         if !name.is_empty() {
+          let mut facts = vec![driver];
+          facts.extend(driver_date(&name).map(|d| format!("Driver date {d}")));
+          facts.extend(directx(id).map(|v| format!("DirectX feature level {v}")));
+          facts.extend(displays(&name));
           names.insert(
             format!("luid_0x{:08x}_0x{:08x}", id.HighPart, id.LowPart),
-            (name, driver),
+            (name, facts),
           );
         }
       }
@@ -443,6 +468,110 @@ fn adapters() -> HashMap<String, (String, String)> {
     }
   }
   names
+}
+
+/// Reads one value under HKEY_LOCAL_MACHINE.
+unsafe fn machine<T>(key: &str, name: *const u16, flags: u32, value: &mut T) -> bool {
+  use windows_sys::Win32::System::Registry::*;
+  RegGetValueW(
+    HKEY_LOCAL_MACHINE,
+    info::wide(key).as_ptr(),
+    name,
+    flags,
+    null_mut(),
+    (value as *mut T).cast(),
+    &mut (size_of::<T>() as u32),
+  ) == 0
+}
+
+/// Windows stores a driver's date as month-day-year.
+unsafe fn driver_date(adapter: &str) -> Option<String> {
+  use windows_sys::Win32::System::Registry::RRF_RT_REG_SZ;
+  for i in 0..32 {
+    let key = format!(
+      "SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e968-e325-11ce-bfc1-08002be10318}}\\{i:04}"
+    );
+    let (mut name, mut date) = ([0u16; 256], [0u16; 32]);
+    if machine(&key, w!("DriverDesc"), RRF_RT_REG_SZ, &mut name)
+      && info::string(&name) == adapter
+      && machine(&key, w!("DriverDate"), RRF_RT_REG_SZ, &mut date)
+    {
+      let text = info::string(&date);
+      let mut parts = text.split('-').map(|n| n.parse::<u16>().ok());
+      let mut t: SYSTEMTIME = zeroed();
+      (t.wMonth, t.wDay, t.wYear) = (parts.next()??, parts.next()??, parts.next()??);
+      return Some(settings::date(&t));
+    }
+  }
+  None
+}
+
+/// Windows keeps the levels it found, so no graphics driver has to be loaded.
+unsafe fn directx(id: LUID) -> Option<String> {
+  use windows_sys::Win32::System::Registry::*;
+  let root = "SOFTWARE\\Microsoft\\DirectX";
+  let mut key = null_mut();
+  if RegOpenKeyExW(
+    HKEY_LOCAL_MACHINE,
+    info::wide(root).as_ptr(),
+    0,
+    KEY_READ,
+    &mut key,
+  ) != 0
+  {
+    return None;
+  }
+  let mut found = None;
+  for i in 0..64 {
+    let mut name = [0u16; 256];
+    if RegEnumKeyW(key, i, name.as_mut_ptr(), 256) != 0 {
+      break;
+    }
+    let path = format!("{root}\\{}", info::string(&name));
+    let (mut luid, mut level) = (0u64, 0u32);
+    if machine(&path, w!("AdapterLuid"), RRF_RT_REG_QWORD, &mut luid)
+      && luid == ((id.HighPart as u32 as u64) << 32 | id.LowPart as u64)
+      && (machine(
+        &path,
+        w!("MaxD3D12FeatureLevel"),
+        RRF_RT_REG_DWORD,
+        &mut level,
+      ) || machine(
+        &path,
+        w!("MaxD3D11FeatureLevel"),
+        RRF_RT_REG_DWORD,
+        &mut level,
+      ))
+    {
+      found = Some(format!("{}_{}", level >> 12, level >> 8 & 15));
+      break;
+    }
+  }
+  RegCloseKey(key);
+  found
+}
+
+unsafe fn displays(adapter: &str) -> Vec<String> {
+  let mut lines = vec![];
+  let mut d: DISPLAY_DEVICEW = zeroed();
+  d.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+  for i in 0..32 {
+    if EnumDisplayDevicesW(null(), i, &mut d, 0) == 0 {
+      break;
+    }
+    let mut mode: DEVMODEW = zeroed();
+    mode.dmSize = size_of::<DEVMODEW>() as u16;
+    if d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0
+      && info::string(&d.DeviceString) == adapter
+      && EnumDisplaySettingsW(d.DeviceName.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0
+    {
+      lines.push(format!(
+        "Display {} × {} at {} Hz",
+        mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency
+      ));
+    }
+  }
+  lines
 }
 
 fn cpu_sets() -> (HashMap<String, &'static str>, String) {
@@ -508,6 +637,9 @@ fn cpu_sets() -> (HashMap<String, &'static str>, String) {
 fn modules(mut data: &[u8]) -> Vec<String> {
   let mut lines = vec![];
   let mut slots = 0;
+  // Facts that every module often shares are listed once.
+  let mut kinds: Vec<String> = vec![];
+  let mut most = 0;
   while data.len() >= 4 && data[0] != 127 {
     let size = data[1] as usize;
     if size < 4 || size > data.len() {
@@ -517,6 +649,14 @@ fn modules(mut data: &[u8]) -> Vec<String> {
     let Some(end) = strings.windows(2).position(|w| w == [0, 0]) else {
       break;
     };
+    if data[0] == 16 && size >= 15 {
+      let kb = u32::from_le_bytes(data[7..11].try_into().unwrap());
+      most += match kb {
+        0x80000000 if size >= 23 => u64::from_le_bytes(data[15..23].try_into().unwrap()),
+        0x80000000 => 0,
+        n => n as u64 * 1024,
+      };
+    }
     if data[0] == 17 && size >= 21 {
       slots += 1;
       let field = |i: usize| {
@@ -568,6 +708,34 @@ fn modules(mut data: &[u8]) -> Vec<String> {
           field(16),
           metric(1, capacity)
         ));
+        let mut kind = vec![];
+        match data[14] {
+          9 => kind.push("DIMM".into()),
+          13 => kind.push("SODIMM".into()),
+          5 | 11 | 16 => kind.push("Onboard".into()),
+          _ => {}
+        }
+        if size >= 28 && data[27] & 15 != 0 {
+          kind.push(match data[27] & 15 {
+            1 => "1 rank".into(),
+            n => format!("{n} ranks"),
+          });
+        }
+        let (total, width) = (word(8), word(10));
+        if !matches!(width, 0 | 65535) {
+          let ecc = total != 65535 && total > width;
+          kind.push(format!("{width}-bit{}", if ecc { " with ECC" } else { "" }));
+        }
+        if size >= 40 && word(38) != 0 {
+          kind.push(format!("{} V", word(38) as f64 / 1000.));
+        }
+        if size >= 34 && !matches!(word(21), 0 | 65535) && word(21) != speed {
+          kind.push(format!("rated {} MT/s", word(21)));
+        }
+        let kind = kind.join(" · ");
+        if !kind.is_empty() && !kinds.contains(&kind) {
+          kinds.push(kind);
+        }
       }
     }
     data = &strings[end + 2..];
@@ -581,11 +749,15 @@ fn modules(mut data: &[u8]) -> Vec<String> {
       ),
     );
   }
+  lines.extend(kinds);
+  if most > 0 {
+    lines.push(format!("Supports up to {}", metric(1, Some(most as f64))));
+  }
   lines
 }
 
 // IOCTL_STORAGE_QUERY_PROPERTY is read-only and requires no new privileges.
-unsafe fn nvme_health(handle: HANDLE, lines: &mut Vec<String>) -> bool {
+unsafe fn nvme_health(handle: HANDLE, lines: &mut Vec<String>, heat: &mut Option<f64>) -> bool {
   use windows_sys::Win32::Storage::Nvme::*;
   const SIZE: usize =
     size_of::<STORAGE_PROTOCOL_DATA_DESCRIPTOR>() + size_of::<NVME_HEALTH_INFO_LOG>();
@@ -640,7 +812,7 @@ unsafe fn nvme_health(handle: HANDLE, lines: &mut Vec<String>) -> bool {
   ));
   let temp = u16::from_le_bytes(log.Temperature);
   if temp > 0 && temp != u16::MAX {
-    lines.push(format!("Temperature {} °C", temp as i32 - 273));
+    *heat = Some(temp as f64 - 273.);
   }
   lines.push(format!(
     "Media errors {}    Unsafe shutdowns {}    Power-on hours {}",
@@ -651,8 +823,9 @@ unsafe fn nvme_health(handle: HANDLE, lines: &mut Vec<String>) -> bool {
   true
 }
 
-fn disk_info(index: u32) -> Vec<String> {
+fn disk_info(index: u32) -> (Vec<String>, Option<f64>) {
   let mut lines = vec![];
+  let mut heat = None;
   unsafe {
     let path = info::wide(&format!("\\\\.\\PhysicalDrive{index}"));
     let raw = CreateFileW(
@@ -665,7 +838,7 @@ fn disk_info(index: u32) -> Vec<String> {
       null_mut(),
     );
     if raw == INVALID_HANDLE_VALUE {
-      return vec!["Device identity and health unavailable".into()];
+      return (vec!["Device identity and health unavailable".into()], heat);
     }
     let handle = info::Handle(raw);
     let query: STORAGE_PROPERTY_QUERY = zeroed();
@@ -717,8 +890,8 @@ fn disk_info(index: u32) -> Vec<String> {
           "Fixed"
         }
       ));
-      if desc.BusType == BusTypeNvme && nvme_health(handle.0, &mut lines) {
-        return lines;
+      if desc.BusType == BusTypeNvme && nvme_health(handle.0, &mut lines, &mut heat) {
+        return (lines, heat);
       }
     }
     let mut health: STORAGE_PREDICT_FAILURE = zeroed();
@@ -742,7 +915,7 @@ fn disk_info(index: u32) -> Vec<String> {
     };
     lines.push(format!("SMART failure prediction    {status}"));
   }
-  lines
+  (lines, heat)
 }
 
 #[cfg(test)]
@@ -760,5 +933,28 @@ mod tests {
     assert!(modules(&data).is_empty());
     data.extend_from_slice(b"Bank A\0\0");
     assert_eq!(modules(&data)[1].trim(), "Bank A    8.0 GB DDR5");
+  }
+  #[test]
+  fn shared_module_facts_are_listed_once() {
+    let mut board = vec![0u8; 23];
+    (board[0], board[1]) = (16, 23);
+    board[7..11].copy_from_slice(&(64u32 << 20).to_le_bytes());
+    let mut data = vec![0u8; 40];
+    (data[0], data[1]) = (17, 40);
+    (data[8], data[10], data[13], data[14]) = (72, 64, 32, 13);
+    (data[16], data[18], data[27]) = (1, 34, 2);
+    data[21..23].copy_from_slice(&5600u16.to_le_bytes());
+    data[32..34].copy_from_slice(&4800u16.to_le_bytes());
+    data[38..40].copy_from_slice(&1100u16.to_le_bytes());
+    data.extend_from_slice(b"Bank A\0\0");
+    let table = [&board[..], b"\0\0", &data, &data].concat();
+    let lines = modules(&table);
+    assert_eq!(
+      lines[3..],
+      [
+        "SODIMM · 2 ranks · 64-bit with ECC · 1.1 V · rated 5600 MT/s",
+        "Supports up to 64.0 GB"
+      ]
+    );
   }
 }

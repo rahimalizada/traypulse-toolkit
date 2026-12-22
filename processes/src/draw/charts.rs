@@ -210,7 +210,12 @@ impl Painter {
     if page.auto {
       peak * 1.08
     } else {
-      2f64.powf(peak.log2().ceil())
+      let step = if d.color == NETWORK && draw::in_bits() {
+        125e3
+      } else {
+        1.
+      };
+      step * 2f64.powf((peak / step).log2().ceil())
     }
   }
 

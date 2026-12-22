@@ -36,7 +36,7 @@ pub fn bytes(n: f64) -> String {
   format!("{n:.0} B")
 }
 fn unit_base() -> (f64, [&'static str; 4]) {
-  match settings::pref(preferences::UNITS) {
+  match settings::pref(preferences::UNITS) % 3 {
     1 => (1000., ["B", "kB", "MB", "GB"]),
     2 => (1024., ["B", "KiB", "MiB", "GiB"]),
     _ => (1024., ["B", "KB", "MB", "GB"]),
@@ -48,7 +48,20 @@ pub fn metric(i: usize, v: Option<f64>) -> String {
     (_, None) => "—".into(),
     (0 | 4, Some(n)) => format!("{n:.0}%"),
     (1, Some(n)) => bytes(n),
+    (3, Some(n)) if in_bits() => bits(n * 8.),
     (_, Some(n)) => format!("{}/s", bytes(n)),
+  }
+}
+/// Whether network speed is shown in bits.
+pub fn in_bits() -> bool {
+  settings::pref(preferences::UNITS) >= 3
+}
+fn bits(n: f64) -> String {
+  match n {
+    n if n >= 1e9 => format!("{:.1} Gbps", n / 1e9),
+    n if n >= 1e6 => format!("{:.1} Mbps", n / 1e6),
+    n if n >= 1e3 => format!("{:.0} kbps", n / 1e3),
+    _ => format!("{n:.0} bps"),
   }
 }
 
@@ -142,7 +155,7 @@ fn blend(base: u32, color: u32, amount: u32) -> u32 {
 /// Idle readings are shown short and quiet so busy ones stand out.
 fn quiet(s: &str) -> Option<&str> {
   match s {
-    "0 B/s" | "0" => Some("0"),
+    "0 B/s" | "0 bps" | "0" => Some("0"),
     "0.0%" | "0%" => Some("0%"),
     "—" => Some("—"),
     _ => None,
@@ -243,11 +256,14 @@ impl Painter {
       }
       let max = match i {
         1 => v.sample.total.max(1.),
-        2 | 3 => v
-          .history
-          .iter()
-          .filter_map(|s| s[i])
-          .fold(1048576., f64::max),
+        2 | 3 => v.history.iter().filter_map(|s| s[i]).fold(
+          if i == 3 && in_bits() {
+            1.25e6
+          } else {
+            1048576.
+          },
+          f64::max,
+        ),
         _ => 100.,
       };
       let count = match settings::pref(preferences::CHARTS) {
@@ -289,11 +305,13 @@ impl Painter {
       let (base, units) = unit_base();
       let number = value.map_or("—".to_string(), |n| match i {
         1 => format!("{:.1}", n / base.powi(3)),
+        3 if in_bits() => format!("{:.1}", n * 8e-6),
         2 | 3 => format!("{:.1}", n / base.powi(2)),
         _ => format!("{n:.0}"),
       });
       let unit = match i {
         1 => format!("/ {}", bytes(max)),
+        3 if in_bits() => "Mbps".into(),
         2 | 3 => format!("{}/s", units[2]),
         _ => "%".into(),
       };
@@ -353,7 +371,7 @@ impl Painter {
           .iter()
           .map(|&i| v.sample.rows[i].activity[col - 66])
           .sum();
-        metric(2, sum)
+        metric(if col == 74 { 3 } else { 2 }, sum)
       } else {
         String::new()
       };
@@ -1237,7 +1255,7 @@ impl View {
     let group = &self.browser.groups[i];
     match col {
       66 | 67 | 74 => metric(
-        2,
+        if col == 74 { 3 } else { 2 },
         group
           .members
           .iter()
@@ -1280,6 +1298,38 @@ impl View {
         }
       }
       _ => String::new(),
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  #[test]
+  fn network_speed_can_be_shown_in_bits() {
+    use crate::history::unit;
+    let names = [
+      "Network",
+      "Ethernet · Receive [B/s]",
+      "Ethernet · Throughput [B/s]",
+      "Process · Sent [B/s]",
+    ];
+    assert_eq!(metric(3, Some(1048576.)), "1.0 MB/s");
+    assert!(names.iter().all(|n| unit(n) == "B/s"));
+    settings::preview(preferences::UNITS, 3);
+    assert_eq!(metric(3, Some(12.5e6)), "100.0 Mbps");
+    assert_eq!(metric(3, Some(125.)), "1 kbps");
+    assert_eq!(metric(3, Some(0.)), "0 bps");
+    assert_eq!(metric(2, Some(1048576.)), "1.0 MB/s");
+    assert_eq!(components::value(8, Some(1.), true), "8.4Mbps");
+    assert_eq!(components::value(6, Some(1.), true), "1.0MB/s");
+    assert!(names.iter().all(|n| unit(n) == "net"));
+    for disk in [
+      "Disk",
+      "Disk 0 C: · Throughput [B/s]",
+      "Disk 0 C: · Read [B/s]",
+    ] {
+      assert_eq!(unit(disk), "B/s");
     }
   }
 }

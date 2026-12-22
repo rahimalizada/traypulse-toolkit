@@ -49,8 +49,13 @@ Select a process for details or select it again for the PC summary. Ctrl+click
 adds or removes a selection and Shift+click selects a range. Ctrl+click a
 group to add its members. Right-click for window controls, inspection, focus
 and confirmed process actions. Space pauses updates and F5 refreshes once.
+The up and down arrows select, the right and left arrows open and close a row,
+Delete ends the selection after asking, and Ctrl+N runs a new task.
 In Inspect process, F5 refreshes the same process and Esc closes the report.
-The column layout and executable focus list are saved under LocalAppData.
+**Hide this program** leaves every process with that file name out of the list
+and its totals. Search still finds it. Click **Processes → Hidden programs** to
+show it again.
+The column layout, focus list and hidden programs are saved under LocalAppData.
 Command lines can contain sensitive data. Check selected columns before
 copying rows or exporting CSV.
 
@@ -99,6 +104,9 @@ chart to inspect that device.
 - Space pauses or resumes collection. F5 requests a sample. Esc returns to
   Processes when the search field is inactive. Leaving Performance releases
   device history and resets the view. No separate service is required.
+
+NVMe drives show their temperature, read every 10 seconds. History records it,
+and the desktop and taskbar monitors can show the warmest drive.
 
 Windows and hardware support determine the counters, firmware details and
 drive health data available. A dash means unavailable or still warming up.
@@ -175,7 +183,8 @@ separate confirmed action that can interrupt other work.
 
 Recording starts off. In **History → •••**, choose **Start local recording**.
 The companion samples while open, including when minimized. Closing it stops
-recording. The tray app never records. Gaps remain visible after interruptions.
+recording. The tray app never records. Gaps remain visible after interruptions and
+say why: the PC was off or asleep, TrayPulse was closed, or recording was off.
 
 - Click a metric to display it, use **+** for another lane or drag it onto
   a chart to overlay it. **More readings** lists recorded device metrics.
@@ -242,10 +251,10 @@ remain open, or when the tray exits.
 ## Settings (Win32)
 
 Press **Ctrl+8** or run `traypulse-processes.exe --settings`. Ctrl+1 through
-Ctrl+8 switch pages. Search with Ctrl+F, use Tab and the arrow keys to move
+Ctrl+9 switch pages and Ctrl+Tab goes to the next one. Search with Ctrl+F, use Tab and the arrow keys to move
 between settings, and press Enter to choose. F1 shows keyboard help.
 
-- Choose regional date and time formats, byte units, theme, accent, interface
+- Choose regional date and time formats, byte units (or bits for network speed), theme, accent, interface
   size and installed fonts. The automatic date format follows the Windows region
   settings. TrayPulse is in English only. Windows controls high contrast,
   graphics adapter selection and backdrop availability.
@@ -345,7 +354,8 @@ then TrayPulse Toolkit is in the tray. On a Windows on ARM PC, take
 - adds a Start menu shortcut;
 - quits a running TrayPulse Toolkit before an upgrade, then starts the new one.
 
-Uninstall from Settings → Apps. For scripts, `/VERYSILENT` installs with no
+Uninstall from Settings → Apps. The uninstaller asks whether to delete your History
+recordings, column layouts and lists too; without a yes they stay. For scripts, `/VERYSILENT` installs with no
 window at all:
 
 ```powershell
