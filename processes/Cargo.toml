@@ -61,6 +61,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_Controls_Dialogs",
   "Win32_Storage_FileSystem",
   "Win32_Storage_Nvme",
+  "Win32_Storage_Packaging_Appx",
   "Wdk_Graphics_Direct3D",
   "Win32_Security",
   "Wdk_System_Threading",

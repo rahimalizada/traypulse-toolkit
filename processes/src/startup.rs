@@ -1,4 +1,5 @@
 use super::*;
+use ::windows::ApplicationModel::{StartupTask, StartupTaskState};
 use ::windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use services::{LIST, SUMMARY};
 use std::{
@@ -296,6 +297,99 @@ impl Reader {
     }
     result
   }
+}
+/// The Run value of a copy without a shortcut. Tests never touch the real one.
+const RUN_NAME: &str = if cfg!(test) {
+  "TrayPulse switch test"
+} else {
+  "TrayPulse Toolkit"
+};
+/// The tray's startup task in the Store package, or None outside it.
+fn store_task() -> Option<::windows::core::Result<StartupTask>> {
+  use windows_sys::Win32::{
+    Storage::Packaging::Appx::GetCurrentPackageFamilyName, System::Com::CoIncrementMTAUsage,
+  };
+  let mut n = 0;
+  if unsafe { GetCurrentPackageFamilyName(&mut n, null_mut()) } == APPMODEL_ERROR_NO_PACKAGE {
+    return None;
+  }
+  // The task's class stays cached, so what serves it must outlive this thread.
+  static KEEP: std::sync::Once = std::sync::Once::new();
+  KEEP.call_once(|| unsafe {
+    CoIncrementMTAUsage(&mut null_mut());
+  });
+  Some(StartupTask::GetAsync(&"TrayPulseToolkit".into()).and_then(|task| task.get()))
+}
+fn is_on(state: StartupTaskState) -> bool {
+  matches!(
+    state,
+    StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy
+  )
+}
+/// This user's entries that start `exe`: the installer's Startup shortcut or a Run value.
+fn own(exe: &Path) -> Result<Vec<Entry>, String> {
+  let mut rows = vec![];
+  classic::registry(&mut rows, false, "Run")?;
+  classic::folder(&mut rows, false)?;
+  let exe = exe.canonicalize().map_err(|e| e.to_string())?;
+  rows.retain(|r| r.path.canonicalize().is_ok_and(|p| p == exe));
+  Ok(rows)
+}
+fn started(exe: &Path) -> bool {
+  match store_task() {
+    Some(task) => task.and_then(|t| t.State()).is_ok_and(is_on),
+    None => own(exe).is_ok_and(|rows| rows.iter().any(|r| r.state == State::Enabled)),
+  }
+}
+fn start(exe: &Path, on: bool) -> Result<(), String> {
+  if let Some(task) = store_task() {
+    let task = task.map_err(|e| e.message())?;
+    if on {
+      task
+        .RequestEnableAsync()
+        .and_then(|v| v.get())
+        .map_err(|e| e.message())?;
+    } else {
+      task.Disable().map_err(|e| e.message())?;
+    }
+  } else {
+    let mut rows = own(exe)?;
+    if on && rows.is_empty() {
+      classic::add_run(RUN_NAME, exe)?;
+      rows = own(exe)?;
+    }
+    let (old, limit) = if on {
+      (State::Disabled, usize::from(!started(exe)))
+    } else {
+      (State::Enabled, rows.len())
+    };
+    for r in rows.iter().filter(|r| r.state == old).take(limit) {
+      classic::apply(r, false)?;
+    }
+  }
+  if started(exe) == on {
+    Ok(())
+  } else {
+    Err("Use Task Manager → Startup apps instead.".into())
+  }
+}
+/// Runs on its own thread: the window's thread is not set up for these Windows calls.
+fn apart<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+  std::thread::scope(|s| {
+    let work = s.spawn(|| {
+      let _reader = Reader::new();
+      f()
+    });
+    work.join().ok()
+  })
+}
+/// Whether this copy's tray, `exe`, starts at sign-in.
+pub fn starts(exe: &Path) -> bool {
+  apart(|| started(exe)).unwrap_or(false)
+}
+/// Turns that on or off the way this copy was set up to start, as Task Manager does.
+pub fn set_starts(exe: &Path, on: bool) -> Result<(), String> {
+  apart(|| start(exe, on)).unwrap_or(Err(String::new()))
 }
 #[derive(Default)]
 pub struct Page {
@@ -738,6 +832,34 @@ mod tests {
     p.query = "--ARGUMENT".into();
     p.rebuild(l);
     assert_eq!(p.visible.len(), 1);
+  }
+  #[test]
+  #[ignore = "changes this user's startup entries, and in a package its startup task"]
+  fn switch_follows_how_this_copy_starts() {
+    let exe = std::env::current_exe().unwrap();
+    let packaged = apart(|| store_task().is_some()).unwrap();
+    let find = || apart(|| own(&exe).unwrap()).unwrap();
+    let before = find().len();
+    let was = starts(&exe);
+    let clock = Instant::now();
+    starts(&exe);
+    println!(
+      "packaged={packaged} entries={before} on={was} read={:?}",
+      clock.elapsed()
+    );
+    for on in [!was, was, !was, was] {
+      set_starts(&exe, on).unwrap();
+      assert_eq!(starts(&exe), on);
+    }
+    // An existing shortcut or task is reused; only a copy without one gets a Run value.
+    let rows = find();
+    assert_eq!(rows.len(), if packaged { 0 } else { before.max(1) });
+    if before == 0 {
+      for r in &rows {
+        classic::apply(r, true).unwrap();
+      }
+      assert!(find().is_empty());
+    }
   }
   #[test]
   #[ignore = "read-only local inventory benchmark"]

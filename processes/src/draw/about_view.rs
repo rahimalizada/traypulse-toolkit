@@ -71,7 +71,7 @@ impl Painter {
       let (size, active) = if k == preferences::THEME {
         (THEMES, settings::pref(k))
       } else if k == settings::AUTO {
-        (130, settings::auto() as usize)
+        (130, p.startup as usize)
       } else {
         (130, settings::pref(k))
       };

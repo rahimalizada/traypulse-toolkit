@@ -282,6 +282,15 @@ pub(super) fn app_state(family: &str, id: &str, default: bool) -> State {
     Err(_) => State::Unknown,
   }
 }
+/// Starts a program at sign-in through the current user's Run key.
+pub(super) fn add_run(name: &str, exe: &Path) -> Result<(), String> {
+  let k = Key::open(false, RUN, KEY_SET_VALUE, true)?.ok_or("Run key unavailable")?;
+  let cmd: Vec<u8> = info::wide(&format!("\"{}\"", exe.display()))
+    .iter()
+    .flat_map(|c| c.to_le_bytes())
+    .collect();
+  k.write(name, REG_SZ, &cmd)
+}
 pub(super) fn apply(row: &Entry, remove: bool) -> Result<(), String> {
   let name = &row.raw;
   let (machine, group) = match &row.source {
