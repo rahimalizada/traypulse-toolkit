@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-windows = { version = "0.57", default-features = false, features = [
+windows = { version = "0.101", default-features = false, features = [
   "ApplicationModel",
   "Data_Xml_Dom",
   "Foundation_Collections",
