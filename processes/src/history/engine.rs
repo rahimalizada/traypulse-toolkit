@@ -325,8 +325,6 @@ impl Engine {
       let own_perf;
       let perf = if !self.archive.config.devices {
         None
-      } else if let Some(Reply::Performance(p)) = reply {
-        Some(p)
       } else {
         own_perf = self
           .perf

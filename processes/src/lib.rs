@@ -67,6 +67,7 @@ pub fn tabs(width: i32) -> impl Iterator<Item = (&'static str, i32)> {
 const READY: u32 = WM_APP + 1;
 const OWNER: u32 = WM_APP + 3;
 const FILTER: u32 = WM_APP + 2;
+const FRAME: u32 = WM_APP + 4;
 const MIN_WIDTH: i32 = 940;
 const MIN_HEIGHT: i32 = 560;
 const TITLE_BAR: i32 = 48;
@@ -491,14 +492,12 @@ enum Reply {
   Startup(startup::Snapshot),
   Services(services::ResultSet),
   Processes(Option<Sample>),
-  Performance(performance::Frame),
 }
 enum Request {
   History(Box<history::Request>),
   Connections(Option<connections::Job>),
   Startup(Option<Box<startup::Job>>),
   Services(Option<services::Job>, bool),
-  Performance,
   Stop,
   Pause,
   Read(u128, Option<browser::Key>),
@@ -511,6 +510,7 @@ struct Window {
   layout: Layout,
   view: View,
   paint: draw::Painter,
+  recorder: performance::Recorder,
   worker: Option<std::thread::JoinHandle<()>>,
   request: SyncSender<Request>,
   reply: Receiver<Reply>,
@@ -598,7 +598,6 @@ impl Window {
     let target = hwnd as usize;
     let worker = std::thread::spawn(move || {
       let mut monitor = None;
-      let mut perf = None;
       let mut services = None;
       let mut startup = None;
       let mut connection = None;
@@ -637,7 +636,6 @@ impl Window {
         let reply = match request {
           Request::History(r) => {
             monitor = None;
-            perf = None;
             services = None;
             Reply::History(Box::new(
               recorder
@@ -648,7 +646,6 @@ impl Window {
           Request::Connections(job) => {
             services = None;
             monitor = None;
-            perf = None;
             Reply::Connections(
               connection
                 .get_or_insert_with(connections::Reader::default)
@@ -658,7 +655,6 @@ impl Window {
           Request::Startup(job) => {
             services = None;
             monitor = None;
-            perf = None;
             Reply::Startup(
               startup
                 .get_or_insert_with(startup::Reader::new)
@@ -669,31 +665,18 @@ impl Window {
           Request::Pause => {
             services = None;
             monitor = None;
-            perf = None;
             continue;
           }
           Request::Services(job, force) => {
             monitor = None;
-            perf = None;
             Reply::Services(
               services
                 .get_or_insert_with(services::Reader::default)
                 .collect(job, force),
             )
           }
-          Request::Performance => {
-            services = None;
-            monitor = None;
-            let sampler = if let Some(e) = recorder.as_mut().filter(|e| e.active()) {
-              &mut e.perf
-            } else {
-              &mut perf
-            };
-            Reply::Performance(sampler.get_or_insert_with(performance::Sampler::new).read())
-          }
           Request::Read(mask, key) => {
             services = None;
-            perf = None;
             let (source, mask) = if let Some(e) = recorder.as_mut().filter(|e| e.active()) {
               let mask = mask | e.mask();
               (&mut e.monitor, mask)
@@ -723,6 +706,7 @@ impl Window {
       layout: Layout::default(),
       view,
       paint: draw::Painter::new(dpi),
+      recorder: performance::Recorder::start(hwnd),
       worker: Some(worker),
       request,
       reply,
@@ -755,10 +739,11 @@ impl Window {
   }
 
   fn tick(&mut self) {
-    if self.options.is_some() || self.about.is_some() {
-      return;
-    }
-    if self.components.as_ref().is_some_and(|p| p.section != 3) {
+    if self.page.is_some()
+      || self.options.is_some()
+      || self.components.is_some()
+      || self.about.is_some()
+    {
       return;
     }
     if !self.busy {
@@ -775,8 +760,6 @@ impl Window {
           Request::Startup(None)
         } else if let Some(p) = &mut self.services {
           Request::Services(None, std::mem::take(&mut p.force))
-        } else if self.page.is_some() || self.options.is_some() || self.components.is_some() {
-          Request::Performance
         } else {
           Request::Read(
             self.view.mask(),
@@ -1020,8 +1003,8 @@ impl Window {
   unsafe fn receive(&mut self, hwnd: HWND) {
     if let Ok(reply) = self.reply.try_recv() {
       self.busy = false;
-      let sample = match (reply, self.page.as_mut()) {
-        (Reply::History(result), _) if self.timeline.is_some() => {
+      let sample = match reply {
+        Reply::History(result) if self.timeline.is_some() => {
           let p = self.timeline.as_mut().unwrap();
           p.refresh(*result);
           if p.pending {
@@ -1030,20 +1013,7 @@ impl Window {
           self.update(hwnd);
           return;
         }
-        (Reply::Performance(frame), None) if self.components.is_some() => {
-          self.components.as_mut().unwrap().data = components::readings(&frame);
-          self.update(hwnd);
-          return;
-        }
-        (Reply::Performance(frame), Some(page)) => {
-          page.refresh(frame, self.layout);
-          self.update(hwnd);
-          if self.view.browser.paused {
-            let _ = self.request.try_send(Request::Pause);
-          }
-          return;
-        }
-        (Reply::Connections(result), _) if self.connection.is_some() => {
+        Reply::Connections(result) if self.connection.is_some() => {
           self
             .connection
             .as_mut()
@@ -1052,31 +1022,19 @@ impl Window {
           self.update(hwnd);
           return;
         }
-        (Reply::Startup(result), _) if self.startup.is_some() => {
+        Reply::Startup(result) if self.startup.is_some() => {
           self.startup.as_mut().unwrap().refresh(result, self.layout);
           self.update(hwnd);
           return;
         }
-        (Reply::Services(result), _) if self.services.is_some() => {
+        Reply::Services(result) if self.services.is_some() => {
           self.services.as_mut().unwrap().refresh(result, self.layout);
           self.update(hwnd);
           return;
         }
-        (Reply::Processes(sample), None)
-          if self.services.is_none()
-            && self.startup.is_none()
-            && self.connection.is_none()
-            && self.options.is_none()
-            && self.components.is_none()
-            && self.about.is_none()
-            && self.timeline.is_none() =>
-        {
-          sample
-        }
+        Reply::Processes(sample) if self.tab() == 0 => sample,
         _ => {
           if (!self.view.browser.paused
-            || self.options.is_some()
-            || self.components.is_some()
             || self.timeline.is_some()
             || self.connection_target.is_some()
             || self.connection.as_ref().is_some_and(|p| p.loading))
@@ -1151,6 +1109,22 @@ impl Window {
       }
     }
   }
+  /// Takes the readings the recorder has made, also while another tab is open.
+  unsafe fn record(&mut self, hwnd: HWND) {
+    while let Some(frame) = self.recorder.next() {
+      if let Some(p) = &mut self.components {
+        p.data = components::readings(&frame);
+      }
+      let page = match &mut self.page {
+        Some(p) => p,
+        None => self.kept.page.get_or_insert_with(Default::default),
+      };
+      page.refresh(frame, self.layout);
+    }
+    if self.page.is_some() || self.components.as_ref().is_some_and(|p| p.section == 3) {
+      self.update(hwnd);
+    }
+  }
   unsafe fn resize(&mut self, hwnd: HWND) {
     let mut rect: RECT = zeroed();
     GetClientRect(hwnd, &mut rect);
@@ -1193,9 +1167,7 @@ impl Window {
         p.rebuild();
         p.status = "";
         if section == 3 {
-          self.tick()
-        } else {
-          let _ = self.request.try_send(Request::Pause);
+          self.recorder.once();
         }
       }
       self.update(hwnd)
@@ -1301,7 +1273,7 @@ impl Window {
         about::Page::default()
       }
     });
-    if components || options || about {
+    if performance || components || options || about {
       let _ = self.request.try_send(Request::Pause);
     }
     self.restore_layout();
@@ -1576,13 +1548,16 @@ impl Window {
           self.tick();
         }
       }
-      7 => self.tick(),
+      7 => self.recorder.once(),
       _ => {}
     }
     self.update(hwnd);
   }
 
   unsafe fn update(&mut self, hwnd: HWND) {
+    let browser = &self.view.browser;
+    let pace = (!browser.paused).then_some(tools::PACE[browser.interval]);
+    self.recorder.run(pace);
     let l = self.layout;
     if let Some(p) = &mut self.connection {
       let last = p.visible.len().saturating_sub(connections::Page::slots(l));
@@ -1790,6 +1765,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     | WM_SIZE
     | WM_TIMER
     | READY
+    | FRAME
     | WM_APP
     | FILTER
     | WM_PAINT
@@ -2226,6 +2202,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         );
       }
       READY => win.receive(hwnd),
+      FRAME => win.record(hwnd),
       WM_APP => {
         win.view.hidden = !win.view.hidden;
         win.resize(hwnd);
@@ -2923,6 +2900,37 @@ mod tests {
     }
     panic!("no reply");
   }
+  /// Waits until the processor chart has this many readings.
+  unsafe fn record(hwnd: super::HWND, w: &mut super::Window, count: usize) {
+    for _ in 0..500 {
+      w.record(hwnd);
+      let page = w.page.as_ref().or(w.kept.page.as_ref());
+      if page.is_some_and(|p| p.traces.get("cpu").is_some_and(|t| t.len() >= count)) {
+        return;
+      }
+      std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("too few readings");
+  }
+  #[test]
+  fn performance_records_behind_other_tabs_until_paused() {
+    unsafe {
+      let (hwnd, mut w) = hidden("About");
+      record(hwnd, &mut w, 3);
+      w.switch_page(hwnd, "Performance");
+      assert!(w.page.as_ref().unwrap().traces["cpu"].len() >= 3);
+      w.perf_action(hwnd, 6);
+      std::thread::sleep(std::time::Duration::from_millis(700));
+      w.record(hwnd);
+      let count = w.page.as_ref().unwrap().traces["cpu"].len();
+      std::thread::sleep(std::time::Duration::from_millis(1300));
+      w.record(hwnd);
+      assert_eq!(w.page.as_ref().unwrap().traces["cpu"].len(), count);
+      w.perf_action(hwnd, 7);
+      record(hwnd, &mut w, count + 1);
+      super::DestroyWindow(hwnd);
+    }
+  }
   #[test]
   fn tabs_open_with_what_they_last_showed() {
     unsafe {
@@ -2939,7 +2947,7 @@ mod tests {
       let chosen = p.selected.clone();
       w.switch_page(hwnd, "Performance");
       assert!(w.services.is_none());
-      receive(hwnd, &mut w);
+      record(hwnd, &mut w, 1);
       assert!(!w.page.as_ref().unwrap().devices.is_empty());
       w.switch_page(hwnd, "Services");
       let p = w.services.as_ref().unwrap();
