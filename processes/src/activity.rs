@@ -68,6 +68,11 @@ struct Properties {
   name: [u16; 128],
 }
 
+/// True when `mask` holds a column that only a trace can fill.
+pub fn needed(mask: u128) -> bool {
+  (mask >> 66) & 2047 != 0
+}
+
 pub struct Trace {
   controller: CONTROLTRACE_HANDLE,
   consumer: PROCESSTRACE_HANDLE,

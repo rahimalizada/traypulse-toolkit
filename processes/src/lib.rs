@@ -204,6 +204,13 @@ impl View {
   pub fn mask(&self) -> u128 {
     self.browser.fields().fold(0, |m, n| m | (1u128 << n))
   }
+  /// Settles administrator rights before there is a window: restarting later
+  /// shows as one window closing and another opening.
+  fn restart_first(&mut self) -> bool {
+    self.admin == Some(false)
+      && activity::needed(self.mask())
+      && self.elevation.restart(activity::Trace::start().err())
+  }
   pub fn restart_if_denied(&mut self, sample: &Option<Sample>) -> bool {
     self
       .elevation
@@ -533,7 +540,7 @@ impl Drop for Window {
   }
 }
 impl Window {
-  unsafe fn create(hwnd: HWND) -> Self {
+  unsafe fn create(hwnd: HWND, page: &'static str, view: View) -> Self {
     let edit = CreateWindowExW(
       0,
       w!("EDIT"),
@@ -693,7 +700,7 @@ impl Window {
       hints: Vec::new(),
       dpi,
       layout: Layout::default(),
-      view: View::load(),
+      view,
       paint: draw::Painter::new(dpi),
       worker: Some(worker),
       request,
@@ -715,13 +722,6 @@ impl Window {
     };
     window.restore_layout();
     settings::effects(hwnd);
-    let page = match std::env::args().nth(1).as_deref() {
-      Some("--components") => "Components",
-      Some("--about") => "About",
-      Some("--settings") => "Settings",
-      None | Some("--standard") if settings::first_run() => "Welcome",
-      _ => settings::start_page(),
-    };
     if page == "Processes" {
       window.resize(hwnd);
       SetTimer(hwnd, 1, settings::pace(false), None);
@@ -1596,7 +1596,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       return 0;
     }
     WM_CREATE => {
-      let window = Window::create(hwnd);
+      let start = (*(lp as *const CREATESTRUCTW)).lpCreateParams;
+      let Some((page, view)) = (*start.cast::<Start>()).take() else {
+        return -1;
+      };
+      let window = Window::create(hwnd, page, view);
       APP.with(|a| *a.borrow_mut() = Some(window));
       return 0;
     }
@@ -2578,6 +2582,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
   })
 }
 
+/// The page and state a new window opens with; WM_CREATE takes them.
+type Start = Option<(&'static str, View)>;
+
+/// Show the window once it is drawn. Until then Windows shows it blank.
+unsafe fn show_drawn(hwnd: HWND, command: SHOW_WINDOW_CMD) {
+  use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+  let cloak =
+    |on: BOOL| DwmSetWindowAttribute(hwnd, DWMWA_CLOAK as u32, (&on as *const BOOL).cast(), 4);
+  cloak(1);
+  ShowWindow(hwnd, command);
+  UpdateWindow(hwnd);
+  cloak(0);
+}
+
 unsafe fn focus_search(edit: HWND) {
   ShowWindow(edit, SW_SHOWNA);
   SetFocus(edit);
@@ -2594,6 +2612,18 @@ pub fn run_native() {
       return;
     };
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    let page = match mode.as_deref() {
+      Some("--components") => "Components",
+      Some("--about") => "About",
+      Some("--settings") => "Settings",
+      None | Some("--standard") if settings::first_run() => "Welcome",
+      _ => settings::start_page(),
+    };
+    let mut view = View::load();
+    if page == "Processes" && view.restart_first() {
+      return;
+    }
+    let mut start: Start = Some((page, view));
     let instance = GetModuleHandleW(null());
     let class = WNDCLASSW {
       style: CS_DBLCLKS,
@@ -2617,7 +2647,7 @@ pub fn run_native() {
       null_mut(),
       null_mut(),
       instance,
-      null(),
+      (&mut start as *mut Start).cast(),
     );
     if !hwnd.is_null() {
       windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
@@ -2631,12 +2661,12 @@ pub fn run_native() {
         SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
       );
       if maximized {
-        ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        show_drawn(hwnd, SW_SHOWMAXIMIZED);
       } else if settings::pref(preferences::MOTION) != 1
         || settings::reduced()
         || AnimateWindow(hwnd, 110, AW_BLEND) == 0
       {
-        ShowWindow(hwnd, SW_SHOWDEFAULT);
+        show_drawn(hwnd, SW_SHOWDEFAULT);
       }
       let edit = GetDlgItem(hwnd, 1);
       let mut msg: MSG = zeroed();
