@@ -522,6 +522,7 @@ struct Window {
   components: Option<components::Page>,
   about: Option<about::Page>,
   timeline: Option<history::Page>,
+  kept: Kept,
   connection_target: Option<browser::Key>,
   service_target: Option<(u32, String)>,
   busy: bool,
@@ -529,6 +530,26 @@ struct Window {
   drag: Option<(usize, i32, bool)>,
   /// The scroll bar being dragged and where its handle was caught.
   grab: Option<(usize, i32)>,
+}
+
+/// What the closed tabs last showed. They open with it and then update.
+#[derive(Default)]
+struct Kept {
+  page: Option<performance::Page>,
+  services: Option<services::Page>,
+  startup: Option<startup::Page>,
+  connection: Option<connections::Page>,
+  timeline: Option<history::Page>,
+}
+
+/// Puts a closing tab away, and brings an opening one back.
+fn swap<T>(open: bool, tab: &mut Option<T>, kept: &mut Option<T>, new: impl FnOnce() -> T) {
+  if tab.is_some() {
+    *kept = tab.take();
+  }
+  if open {
+    *tab = Some(kept.take().unwrap_or_else(new));
+  }
 }
 
 impl Drop for Window {
@@ -713,6 +734,7 @@ impl Window {
       components: None,
       about: None,
       timeline: None,
+      kept: Kept::default(),
       connection_target: None,
       service_target: None,
       busy: false,
@@ -1069,6 +1091,15 @@ impl Window {
         PostMessageW(hwnd, WM_CLOSE, 1, 0);
         return;
       }
+      // The first reading after another tab has no rates yet. Keep the last list until the next.
+      if sample.as_ref().is_some_and(|s| s.values[0].is_none())
+        && !self.view.sample.rows.is_empty()
+        && !self.view.browser.paused
+        && self.connection_target.is_none()
+        && self.service_target.is_none()
+      {
+        return;
+      }
       let limited = self.view.browser.limited;
       self.view.refresh(sample);
       if let Some(key) = self.connection_target.take() {
@@ -1213,10 +1244,55 @@ impl Window {
       );
     }
     self.options = options.then(|| settings::Page::new());
-    self.page = performance.then(performance::Page::default);
-    self.services = services.then(services::Page::new);
-    self.startup = startup.then(startup::Page::new);
-    self.connection = connection.then(connections::Page::new);
+    let kept = &mut self.kept;
+    swap(
+      performance,
+      &mut self.page,
+      &mut kept.page,
+      Default::default,
+    );
+    swap(
+      services,
+      &mut self.services,
+      &mut kept.services,
+      services::Page::new,
+    );
+    swap(
+      startup,
+      &mut self.startup,
+      &mut kept.startup,
+      startup::Page::new,
+    );
+    swap(
+      connection,
+      &mut self.connection,
+      &mut kept.connection,
+      connections::Page::new,
+    );
+    swap(
+      timeline,
+      &mut self.timeline,
+      &mut kept.timeline,
+      Default::default,
+    );
+    if let Some(p) = &mut self.page {
+      p.hover = None;
+    }
+    if let Some(p) = &mut self.services {
+      (p.loading, p.drag) = (true, None);
+      p.notice.clear();
+    }
+    if let Some(p) = &mut self.startup {
+      (p.loading, p.drag, p.next) = (true, None, None);
+    }
+    if let Some(p) = &mut self.connection {
+      (p.loading, p.drag, p.editing) = (true, None, None);
+      p.notice.clear();
+    }
+    if let Some(p) = &mut self.timeline {
+      (p.pending, p.drag, p.hover, p.prompt) = (true, None, None, 0);
+      p.notice.clear();
+    }
     self.components = components.then(components::Page::new);
     self.about = about.then(|| {
       if welcome {
@@ -1228,21 +1304,22 @@ impl Window {
     if components || options || about {
       let _ = self.request.try_send(Request::Pause);
     }
-    self.timeline = timeline.then(history::Page::default);
     self.restore_layout();
     self.restart_timer(hwnd);
     self.drag = None;
     self.grab = None;
     KillTimer(hwnd, 2);
-    let text = if performance
-      || services
-      || startup
-      || connection
-      || timeline
-      || components
-      || options
-      || about
-    {
+    let text = if let Some(p) = &self.page {
+      &p.search
+    } else if let Some(p) = &self.services {
+      &p.query
+    } else if let Some(p) = &self.startup {
+      &p.query
+    } else if let Some(p) = &self.connection {
+      &p.query
+    } else if let Some(p) = &self.timeline {
+      &p.search
+    } else if components || options || about {
       ""
     } else {
       &self.view.query
@@ -2156,8 +2233,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
       FILTER => {
         let mut buf = vec![0u16; GetWindowTextLengthW(win.edit) as usize + 1];
         let len = GetWindowTextW(win.edit, buf.as_mut_ptr(), buf.len() as i32);
+        let text = String::from_utf16_lossy(&buf[..len as usize]);
         if let Some(p) = &mut win.options {
-          p.filter(String::from_utf16_lossy(&buf[..len as usize]));
+          p.filter(text);
           win.preferences_layout(hwnd);
           return 0;
         }
@@ -2165,14 +2243,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           return 0;
         }
         if let Some(p) = &mut win.components {
-          p.query = String::from_utf16_lossy(&buf[..len as usize]);
+          p.query = text;
           p.rebuild();
           win.update(hwnd);
           return 0;
         }
         if let Some(p) = &mut win.timeline {
-          if p.prompt == 0 {
-            p.search = String::from_utf16_lossy(&buf[..len as usize]);
+          if p.prompt == 0 && p.search != text {
+            p.search = text;
             p.first = 0;
             p.rebuild();
             win.update(hwnd);
@@ -2180,31 +2258,41 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
           return 0;
         }
         if let Some(p) = &mut win.connection {
-          if p.editing.is_some() {
+          if p.editing.is_some() || p.query == text {
             return 0;
           }
-          p.query = String::from_utf16_lossy(&buf[..len as usize]);
+          p.query = text;
           p.first = 0;
           p.rebuild(win.layout);
           win.update(hwnd);
           return 0;
         }
         if let Some(p) = &mut win.startup {
-          p.query = String::from_utf16_lossy(&buf[..len as usize]);
+          if p.query == text {
+            return 0;
+          }
+          p.query = text;
           p.first = 0;
           p.rebuild(win.layout);
           win.update(hwnd);
           return 0;
         }
         if let Some(p) = &mut win.services {
-          p.query = String::from_utf16_lossy(&buf[..len as usize]);
+          if p.query == text {
+            return 0;
+          }
+          p.query = text;
           p.first = 0;
           p.rebuild(win.layout);
           win.update(hwnd);
           return 0;
         }
         if let Some(p) = &mut win.page {
-          p.search = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+          let text = text.to_lowercase();
+          if p.search == text {
+            return 0;
+          }
+          p.search = text;
           p.first = 0;
           p.offset = 0;
           p.clamp(win.layout);
@@ -2217,7 +2305,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         if len == 0 && GetFocus() != win.edit {
           ShowWindow(win.edit, SW_HIDE);
         }
-        win.view.query = String::from_utf16_lossy(&buf[..len as usize]);
+        win.view.query = text;
         win.view.first = if win.view.query.is_empty() {
           win.view.browser.saved_scroll
         } else {
@@ -2804,6 +2892,64 @@ mod tests {
     assert_eq!([t.at(0), t.at(180), t.at(900)], [0, 40, 80]);
     t.total = 20;
     assert_eq!(t.grip(), None);
+  }
+  /// A window that is never shown, with its first page open.
+  unsafe fn hidden(page: &'static str) -> (super::HWND, super::Window) {
+    let hwnd = super::CreateWindowExW(
+      0,
+      super::w!("STATIC"),
+      super::null(),
+      super::WS_OVERLAPPEDWINDOW,
+      0,
+      0,
+      1280,
+      800,
+      super::null_mut(),
+      super::null_mut(),
+      super::null_mut(),
+      super::null(),
+    );
+    let window = super::Window::create(hwnd, page, super::View::default());
+    (hwnd, window)
+  }
+  /// Waits for one reply from the reader thread.
+  unsafe fn receive(hwnd: super::HWND, w: &mut super::Window) {
+    for _ in 0..500 {
+      w.receive(hwnd);
+      if !w.busy {
+        return;
+      }
+      std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("no reply");
+  }
+  #[test]
+  fn tabs_open_with_what_they_last_showed() {
+    unsafe {
+      let (hwnd, mut w) = hidden("Services");
+      receive(hwnd, &mut w);
+      let p = w.services.as_mut().unwrap();
+      let count = p.rows.len();
+      assert!(count > 5);
+      let layout = w.layout;
+      p.query = "windows".into();
+      p.rebuild(layout);
+      p.choose(3, layout);
+      p.first = 2;
+      let chosen = p.selected.clone();
+      w.switch_page(hwnd, "Performance");
+      assert!(w.services.is_none());
+      receive(hwnd, &mut w);
+      assert!(!w.page.as_ref().unwrap().devices.is_empty());
+      w.switch_page(hwnd, "Services");
+      let p = w.services.as_ref().unwrap();
+      assert_eq!((p.rows.len(), p.first), (count, 2));
+      assert_eq!((&p.selected, p.query.as_str()), (&chosen, "windows"));
+      assert_eq!(super::GetWindowTextLengthW(w.edit), 7);
+      w.switch_page(hwnd, "Performance");
+      assert!(!w.page.as_ref().unwrap().devices.is_empty());
+      super::DestroyWindow(hwnd);
+    }
   }
   #[test]
   fn filter_and_sort_within_groups() {
