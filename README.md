@@ -97,8 +97,9 @@ the window is minimized or closed to the tray, and keep the last 5 minutes.
 This takes about 1% of one CPU core at the 500 ms interval.
 Select a device on the left or use the up and down arrows. Search filters
 devices and their details, including adapter addresses. Scroll the list and
-the details separately. Click **Overview** to compare devices, then click a
-chart to inspect that device.
+the details separately. **All devices**, first in the list, compares them. Click
+a chart there to inspect that device. **Overview** or **Details** is remembered
+for each device until the companion exits.
 
 - Click the period button to cycle through 60 seconds, 2 minutes and 5 minutes.
   Hover over a chart to read a sample. **Fixed** uses a 100% ceiling for
