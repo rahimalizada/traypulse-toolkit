@@ -282,7 +282,7 @@ impl Monitor {
   }
   pub fn sample(&mut self, mask: u128) -> Option<Sample> {
     let mut thread_map = HashMap::new();
-    if (mask >> 66) & 2047 == 0 {
+    if !super::activity::needed(mask) {
       self.trace = None;
       self.activity_error = None;
     } else if self.activity_error.is_none() && self.trace.is_none() {
