@@ -34,9 +34,7 @@ impl Painter {
       let detail = detail.split("    ").last().unwrap_or("").trim();
       self.text(detail, [x, 26, w, 18], SMALL, c.muted, DT_LEFT);
       self.text(&d.summary(), [x, 43, w, 18], SMALL, c.muted, DT_LEFT);
-      let area = [RAIL - 86, 14, 76, 40];
-      self.tile(area, 5, c.panel, blend(c.panel, d.color, 45));
-      self.trace(p, (i, 0), area, false);
+      self.trace(p, (i, 0), [RAIL - 86, 14, 76, 40], None);
     }
     self.unclip();
     let left = RAIL + 22;
@@ -90,27 +88,15 @@ impl Painter {
   unsafe fn device_page(&self, p: &Page, d: &Reading, y0: i32, [x, w]: [i32; 2]) {
     let c = self.colors;
     let chart = &d.charts[0];
-    let area = [x, 21, w, MAIN];
     self.at(y0);
-    let max = self.limit(p, (p.selected, 0));
-    let title = if chart.unit == "%" {
-      format!("% {}", chart.name)
-    } else {
-      chart.name.clone()
-    };
-    self.text(&title, [x, 0, w, 20], SMALL, c.muted, DT_LEFT);
-    self.text(
-      &chart.format(Some(max)),
-      [x, 0, w, 20],
-      SMALL,
-      c.muted,
-      DT_RIGHT,
-    );
-    self.grid(area, chart.color, [6, 4]);
-    self.trace(p, (p.selected, 0), area, true);
+    let start = x + 150;
+    let area = [start, 21, x + w - start, MAIN];
+    self.chart_title(p, (p.selected, 0), &chart.name, [x, w]);
+    self.reading(&chart.format(chart.value), [x, 24, 150], true);
+    self.trace(p, (p.selected, 0), area, Some([x, 0, w, MAIN + 21]));
     let below = MAIN + 24;
     let period = ["60 seconds", "2 minutes", "5 minutes"][p.seconds];
-    self.text(period, [x, below, w, 20], SMALL, c.muted, DT_LEFT);
+    self.text(period, [start, below, w, 20], SMALL, c.muted, DT_LEFT);
     self.text("0", [x, below, w, 20], SMALL, c.muted, DT_RIGHT);
     if d.id == "cpu" {
       let y = below + 25;
@@ -123,22 +109,12 @@ impl Painter {
     }
     let top = MAIN + 82;
     let step = (w * 17 / 100).clamp(130, 190);
-    for (i, chart) in d.charts.iter().take(figures(d)).enumerate() {
+    // The first reading is the large one above.
+    for (i, chart) in d.charts.iter().take(figures(d)).skip(1).enumerate() {
       let left = x + i as i32 % 3 * step;
       self.at(y0 + top + i as i32 / 3 * FIGURE);
       self.text(&chart.name, [left, 0, step - 8, 20], BODY, c.muted, DT_LEFT);
-      let value = chart.format(chart.value);
-      let split = value.find(|ch: char| !ch.is_ascii_digit() && !matches!(ch, '.' | '-' | '—'));
-      let (number, unit) = value.split_at(split.unwrap_or(value.len()));
-      self.text(number, [left, 19, step, 28], VALUE, c.text, DT_LEFT);
-      let used = self.wide(number, VALUE) + 4;
-      self.text(
-        unit.trim(),
-        [left + used, 23, step - used, 22],
-        BODY,
-        c.muted,
-        DT_LEFT,
-      );
+      self.reading(&chart.format(chart.value), [left, 19, step], false);
     }
     let left = x + 3 * step + 10;
     for (i, line) in facts(d).enumerate() {
@@ -162,23 +138,13 @@ impl Painter {
         let right = x + (w + 12) * (col + 1) as i32 / columns as i32 - 12;
         let d = &p.devices[i];
         let chart = &d.charts[j];
-        self.text(
-          if p.combined { &d.name } else { &chart.name },
-          [left, 0, right - left - 70, 22],
-          SMALL,
-          c.muted,
-          DT_LEFT,
-        );
-        self.text(
-          &chart.format(chart.value),
-          [left, 0, right - left, 22],
-          SMALL,
-          c.text,
-          DT_RIGHT,
-        );
-        let area = [left, 23, right - left, PLOT - 36];
-        self.grid(area, chart.color, [4, 2]);
-        self.trace(p, (i, j), area, true);
+        let width = right - left;
+        let name = if p.combined { &d.name } else { &chart.name };
+        self.chart_title(p, (i, j), name, [left, width]);
+        self.reading(&chart.format(chart.value), [left, 24, width], false);
+        let start = (width / 4).clamp(52, 110);
+        let area = [left + start, 23, width - start, PLOT - 36];
+        self.trace(p, (i, j), area, Some([left, 0, width, PLOT - 13]));
       }
     }
     if let Some(d) = p.selected_device().filter(|_| !p.combined) {
@@ -190,16 +156,36 @@ impl Painter {
     }
   }
 
-  unsafe fn grid(&self, [x, y, w, h]: [i32; 4], color: u32, [across, down]: [i32; 2]) {
+  /// A chart's title, and a line from it to the value at the top of the chart.
+  unsafe fn chart_title(&self, p: &Page, at: (usize, usize), name: &str, [x, w]: [i32; 2]) {
     let c = self.colors;
-    self.tile([x, y, w, h], 5, c.panel, blend(c.panel, color, 45));
-    let faint = blend(c.panel, color, 14);
-    for n in 1..across {
-      self.fill(x + n * w / across, y + 1, 1, h - 2, faint);
+    let chart = &p.devices[at.0].charts[at.1];
+    let max = chart.format(Some(self.limit(p, at)));
+    let end = x + w - self.wide(&max, SMALL) - 8;
+    let room = (end - x - 14).max(0);
+    self.dot(x, 11, chart.color);
+    self.text(name, [x + 14, 0, room, 22], BODY, c.muted, DT_LEFT);
+    let after = x + 22 + self.wide(name, BODY);
+    if after < end {
+      let line = blend(c.panel, chart.color, 32);
+      self.fill(after, 11, end - after, 1, line);
     }
-    for n in 1..down {
-      self.fill(x + 1, y + n * h / down, w - 2, 1, faint);
-    }
+    self.text(&max, [x, 0, w, 22], SMALL, c.muted, DT_RIGHT);
+  }
+  /// A value with its unit smaller beside it.
+  unsafe fn reading(&self, value: &str, [x, y, w]: [i32; 3], large: bool) {
+    let c = self.colors;
+    let split = value.find(|ch: char| !ch.is_ascii_digit() && !matches!(ch, '.' | '-' | '—'));
+    let (number, unit) = value.split_at(split.unwrap_or(value.len()));
+    let (font, height, small, down) = if large {
+      (NUMBER, 46, STRONG, 18)
+    } else {
+      (VALUE, 28, BODY, 4)
+    };
+    self.text(number, [x, y, w, height], font, c.text, DT_LEFT);
+    let used = self.wide(number, font) + 4;
+    let place = [x + used, y + down, (w - used).max(0), 22];
+    self.text(unit.trim(), place, small, c.muted, DT_LEFT);
   }
 
   /// The value at the top of a chart.
@@ -222,7 +208,14 @@ impl Painter {
     }
   }
 
-  unsafe fn trace(&self, page: &Page, (i, j): (usize, usize), area: [i32; 4], full: bool) {
+  /// The curve. With a `card` it can be pointed at and clicked.
+  unsafe fn trace(
+    &self,
+    page: &Page,
+    (i, j): (usize, usize),
+    area: [i32; 4],
+    card: Option<[i32; 4]>,
+  ) {
     let [x, y, w, h] = area;
     let c = self.colors;
     let d = &page.devices[i];
@@ -236,12 +229,12 @@ impl Painter {
       ]
     };
     let inside = [x + 1, y + 1, w - 2, h - 2];
-    let kernel = (d.id == "cpu" && j == 0 && full && !page.combined).then_some(2);
+    let kernel = (d.id == "cpu" && j == 0 && card.is_some() && !page.combined).then_some(2);
     for (series, dashed) in std::iter::once((j, false)).chain(kernel.map(|k| (k, true))) {
       let stroke = Stroke {
         fill: if dashed { 0. } else { 0.24 },
         dashed,
-        fade: 0,
+        fade: w / 4,
       };
       let mut points = Vec::new();
       let mut last = None;
@@ -259,12 +252,13 @@ impl Painter {
       points.reverse();
       self.curve(&points, inside, chart.color, stroke);
     }
-    if !full {
+    let Some(card) = card else {
       return;
-    }
+    };
     let index = page.plots.borrow().len();
     page.plots.borrow_mut().push(Plot {
       area: self.absolute(area),
+      card: self.absolute(card),
       device: i,
     });
     let Some((_, sample)) = page.hover.filter(|h| h.0 == index) else {
