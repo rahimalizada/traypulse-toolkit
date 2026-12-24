@@ -14,6 +14,9 @@ updates:
       # Stays on 0.59: newer windows-* crates need dlltool on the GNU toolchain (AGENTS.md).
       - dependency-name: windows-sys
         update-types: [version-update:semver-minor, version-update:semver-major]
+      # Stays on 0.57: newer versions change the API and do not compile without code changes.
+      - dependency-name: windows
+        update-types: [version-update:semver-minor, version-update:semver-major]
   - package-ecosystem: github-actions
     directory: /
     schedule:
