@@ -23,7 +23,8 @@ on while you are away from it, all on about 1.5 MB of memory.
 ## Processes
 
 The installer, Store package and portable zips include `traypulse-processes.exe`.
-It uses native Windows controls and pauses sampling while minimized.
+It uses native Windows controls. While minimized or closed to the tray, only the
+Performance charts go on recording.
 A tab opens with what it last showed, including its search, and then updates.
 Closing the window exits the companion and leaves the tray app running.
 
@@ -91,6 +92,9 @@ Power trend uses a one-minute exponential average. Neither measures watts.
 ## Performance (Win32)
 
 Click **Performance** to switch from process sampling to device charts.
+They record from the moment the window opens, also while another tab is open or
+the window is minimized or closed to the tray, and keep the last 5 minutes.
+This takes about 1% of one CPU core at the 500 ms interval.
 Select a device on the left or use the up and down arrows. Search filters
 devices and their details, including adapter addresses. Scroll the list and
 the details separately. Click **Overview** to compare devices, then click a

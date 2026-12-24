@@ -1,8 +1,9 @@
-//! Native Performance page. Only the active page owns a counter query.
+//! Native Performance page, and the thread that records for it.
 use super::*;
 use std::{
   collections::{BTreeMap, HashMap, HashSet},
-  time::Instant,
+  sync::mpsc::{channel, RecvTimeoutError, Sender},
+  time::{Duration, Instant},
 };
 use windows_sys::Win32::System::{Performance::*, ProcessStatus::*, SystemInformation::*};
 mod hardware;
@@ -609,6 +610,74 @@ impl Sampler {
     self.hardware.battery(&mut devices);
     self.disks(false, true, &mut devices);
     Frame { at, devices }
+  }
+}
+
+enum Command {
+  Run(Option<u32>),
+  Once,
+}
+/// Reads the devices on its own thread, so the charts go on while another tab is open.
+pub struct Recorder {
+  commands: Sender<Command>,
+  frames: Receiver<Frame>,
+  pace: Option<u32>,
+}
+impl Recorder {
+  /// Waits for `run`. Posts FRAME to the window after each reading.
+  pub fn start(hwnd: HWND) -> Self {
+    let (commands, orders) = channel();
+    let (results, frames) = channel();
+    let target = hwnd as usize;
+    std::thread::spawn(move || {
+      let mut sampler = None;
+      let mut pace = None;
+      let mut next = Instant::now();
+      loop {
+        let order = if pace.is_some() {
+          orders.recv_timeout(next.saturating_duration_since(Instant::now()))
+        } else {
+          orders.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match order {
+          Ok(Command::Run(new)) => {
+            pace = new.map(|ms| Duration::from_millis(u64::from(ms)));
+            next = Instant::now();
+            continue;
+          }
+          Err(RecvTimeoutError::Disconnected) => return,
+          Ok(Command::Once) | Err(RecvTimeoutError::Timeout) => {}
+        }
+        next = Instant::now() + pace.unwrap_or_default();
+        // Preferences are per thread, and some texts are made here.
+        settings::initialize();
+        let frame = sampler.get_or_insert_with(Sampler::new).read();
+        if results.send(frame).is_err() {
+          return;
+        }
+        unsafe {
+          PostMessageW(target as HWND, FRAME, 0, 0);
+        }
+      }
+    });
+    Self {
+      commands,
+      frames,
+      pace: None,
+    }
+  }
+  /// Reads every `pace` milliseconds, or stops.
+  pub fn run(&mut self, pace: Option<u32>) {
+    if self.pace != pace {
+      self.pace = pace;
+      let _ = self.commands.send(Command::Run(pace));
+    }
+  }
+  pub fn once(&self) {
+    let _ = self.commands.send(Command::Once);
+  }
+  pub fn next(&self) -> Option<Frame> {
+    self.frames.try_recv().ok()
   }
 }
 
