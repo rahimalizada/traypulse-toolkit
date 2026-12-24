@@ -19,6 +19,8 @@ pub const TABS: [(i32, &str); 2] = [(78, "Overview"), (66, "Details")];
 /// A chart on screen, for hit tests.
 pub struct Plot {
   pub area: [i32; 4],
+  /// The chart with its title and value.
+  pub card: [i32; 4],
   pub device: usize,
 }
 /// How many readings of a device are shown large. A processor's others are per core.
@@ -868,7 +870,7 @@ impl Page {
     let height = if self.detail() {
       grid + facts
     } else {
-      MAIN + 82 + facts.max(figures(d).div_ceil(3) as i32 * FIGURE)
+      MAIN + 82 + facts.max((figures(d) - 1).div_ceil(3) as i32 * FIGURE)
     };
     (height + 12) as usize
   }
@@ -1025,10 +1027,7 @@ impl Page {
       self.clamp(l);
     } else if self.combined && (self.top()..l.height - FOOT).contains(&y) {
       let plots = self.plots.borrow();
-      let device = plots.iter().find(|p| {
-        let [left, top, w, h] = p.area;
-        inside([left, top - 23, w, h + 23], x, y)
-      });
+      let device = plots.iter().find(|p| inside(p.card, x, y));
       if let Some(i) = device.map(|p| p.device) {
         drop(plots);
         self.select(i);
