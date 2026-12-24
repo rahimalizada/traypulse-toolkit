@@ -1425,7 +1425,7 @@ impl Window {
       let slots = services::Page::slots(l);
       vec![list(services::LIST, end, p.visible.len(), slots, p.first)]
     } else if let Some(p) = &self.page {
-      let count = p.visible().count();
+      let count = p.entries();
       let slots = performance::Page::slots(l);
       let mut rail = list(performance::START, bottom, count, slots, p.first);
       rail.area[0] = performance::RAIL + 6;

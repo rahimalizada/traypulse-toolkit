@@ -15,7 +15,7 @@ pub const PLOT: i32 = 118;
 /// Height of the large chart, and of one reading under it.
 pub const MAIN: i32 = 200;
 pub const FIGURE: i32 = 58;
-pub const TABS: [(i32, &str); 3] = [(78, "Overview"), (66, "Details"), (90, "All devices")];
+pub const TABS: [(i32, &str); 2] = [(78, "Overview"), (66, "Details")];
 /// A chart on screen, for hit tests.
 pub struct Plot {
   pub area: [i32; 4],
@@ -688,10 +688,12 @@ pub struct Page {
   pub first: usize,
   pub offset: usize,
   pub seconds: usize,
+  /// The All devices entry is open, not a single device.
   pub combined: bool,
   pub auto: bool,
   pub filter: usize,
-  pub detail: bool,
+  /// Devices that open on Details instead of Overview.
+  detailed: HashSet<String>,
   /// Left edge of the view tabs, or 0 while there are none.
   pub tabs: std::cell::Cell<i32>,
   pub plots: RefCell<Vec<Plot>>,
@@ -779,6 +781,49 @@ impl Page {
   pub fn slots(l: Layout) -> usize {
     ((l.height - START - FOOT) / DEVICE).max(1) as usize
   }
+  /// The entries on the left: All devices, then each device.
+  pub fn entries(&self) -> usize {
+    self.visible().count() + 1
+  }
+  /// The entry that is open.
+  fn entry(&self) -> usize {
+    if self.combined {
+      return 0;
+    }
+    let mut ids = self.visible();
+    ids.position(|i| i == self.selected).map_or(0, |n| n + 1)
+  }
+  fn open(&mut self, entry: usize) {
+    if entry == 0 {
+      self.select(self.selected);
+      self.combined = true;
+      return;
+    }
+    let index = self.visible().nth(entry - 1);
+    if let Some(index) = index {
+      self.select(index);
+    }
+  }
+  /// Scrolls the list on the left so the open entry can be seen.
+  fn reveal(&mut self, l: Layout) {
+    let n = self.entry();
+    self.first = self.first.clamp((n + 1).saturating_sub(Self::slots(l)), n);
+  }
+  pub fn detail(&self) -> bool {
+    self
+      .selected_device()
+      .is_some_and(|d| self.detailed.contains(&d.id))
+  }
+  fn set_detail(&mut self, on: bool) {
+    let Some(id) = self.selected_device().map(|d| d.id.clone()) else {
+      return;
+    };
+    if on {
+      self.detailed.insert(id);
+    } else {
+      self.detailed.remove(&id);
+    }
+  }
   pub fn columns(&self, l: Layout) -> usize {
     if self.combined {
       2
@@ -820,7 +865,7 @@ impl Page {
       return grid as usize;
     };
     let facts = facts(d).count() as i32 * 24;
-    let height = if self.detail {
+    let height = if self.detail() {
       grid + facts
     } else {
       MAIN + 82 + facts.max(figures(d).div_ceil(3) as i32 * FIGURE)
@@ -859,7 +904,9 @@ impl Page {
       self.selected = ids.first().copied().unwrap_or(usize::MAX);
       self.offset = 0;
     }
-    self.first = self.first.min(ids.len().saturating_sub(Self::slots(l)));
+    self.first = self
+      .first
+      .min(self.entries().saturating_sub(Self::slots(l)));
     let height = self.height(l);
     self.offset = self
       .offset
@@ -872,20 +919,9 @@ impl Page {
     self.hover = None;
   }
   pub fn step(&mut self, l: Layout, delta: isize) {
-    let ids = self.visible().collect::<Vec<_>>();
-    if ids.is_empty() {
-      return;
-    }
-    let pos = ids
-      .iter()
-      .position(|&i| i == self.selected)
-      .unwrap_or_default()
-      .saturating_add_signed(delta)
-      .min(ids.len() - 1);
-    self.select(ids[pos]);
-    self.first = self
-      .first
-      .clamp((pos + 1).saturating_sub(Self::slots(l)), pos);
+    let entry = self.entry().saturating_add_signed(delta);
+    self.open(entry.min(self.entries() - 1));
+    self.reveal(l);
   }
   pub fn export(&self) -> String {
     let mut lines = vec![];
@@ -916,6 +952,9 @@ impl Page {
       (6, "Pause or resume\tSpace"),
       (7, "Refresh\tF5"),
     ] {
+      if self.combined && id <= 3 {
+        continue;
+      }
       AppendMenuW(m, MF_STRING, id, info::wide(label).as_ptr());
     }
     let period = tools::sub(m, "Chart period");
@@ -923,7 +962,7 @@ impl Page {
       tools::add(period, 20 + i, label, self.seconds == i);
     }
     tools::add(m, 30, "Automatic chart scale", self.auto);
-    if cpu {
+    if cpu && !self.combined {
       AppendMenuW(m, MF_SEPARATOR, 0, null());
       for (i, label) in FILTERS.iter().enumerate() {
         AppendMenuW(
@@ -971,8 +1010,7 @@ impl Page {
       10..=12 => {
         self.filter = cmd - 10;
         self.offset = 0;
-        self.combined = false;
-        self.detail = true;
+        self.set_detail(true);
       }
       20..=22 => self.seconds = cmd - 20,
       30 => self.auto = !self.auto,
@@ -983,12 +1021,8 @@ impl Page {
   }
   pub unsafe fn click(&mut self, hwnd: HWND, l: Layout, x: i32, y: i32, context: bool) -> usize {
     if (START..l.height - FOOT).contains(&y) && x < RAIL {
-      let index = self
-        .visible()
-        .nth(self.first + ((y - START) / DEVICE) as usize);
-      if let Some(index) = index {
-        self.select(index);
-      }
+      self.open(self.first + ((y - START) / DEVICE) as usize);
+      self.clamp(l);
     } else if self.combined && (self.top()..l.height - FOOT).contains(&y) {
       let plots = self.plots.borrow();
       let device = plots.iter().find(|p| {
@@ -998,10 +1032,7 @@ impl Page {
       if let Some(i) = device.map(|p| p.device) {
         drop(plots);
         self.select(i);
-        let pos = self.visible().position(|n| n == i).unwrap_or_default();
-        self.first = self
-          .first
-          .clamp((pos + 1).saturating_sub(Self::slots(l)), pos);
+        self.reveal(l);
         self.clamp(l);
       }
     }
@@ -1012,8 +1043,7 @@ impl Page {
     if left > 0 && (START + 20..START + 51).contains(&y) {
       for (i, (w, _)) in TABS.iter().enumerate() {
         if (left..left + w).contains(&x) {
-          self.combined = i == 2;
-          self.detail = i == 1;
+          self.set_detail(i == 1);
           self.offset = 0;
           self.hover = None;
           self.clamp(l);
@@ -1056,6 +1086,28 @@ mod tests {
     p.search = "xxx".into();
     p.clamp(l);
     assert!(p.selected_device().is_none());
+  }
+  #[test]
+  fn all_devices_is_an_entry_and_each_device_keeps_its_view() {
+    let mut p = Page::default();
+    let l = Layout::new(900, 600, false);
+    p.refresh(frame(Instant::now(), &["cpu", "disk", "gpu"]), l);
+    assert_eq!((p.entries(), p.entry(), p.combined), (4, 1, false));
+    p.set_detail(true);
+    p.step(l, 1);
+    assert_eq!((p.selected, p.detail()), (1, false));
+    p.step(l, -2);
+    assert!(p.combined);
+    p.step(l, -1);
+    assert_eq!(p.entry(), 0);
+    p.step(l, 1);
+    assert_eq!((p.selected, p.combined, p.detail()), (0, false, true));
+    p.open(9);
+    assert_eq!(p.selected, 0);
+    p.search = "none".into();
+    p.clamp(l);
+    p.step(l, 1);
+    assert_eq!((p.entries(), p.entry()), (1, 0));
   }
   #[test]
   fn history_has_time_and_sample_limits() {

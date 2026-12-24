@@ -9,20 +9,26 @@ impl Painter {
     let bottom = l.height - FOOT;
     let visible = p.visible().collect::<Vec<_>>();
     self.clip([0, START, RAIL + BAR, bottom - START]);
-    for (n, &i) in visible
-      .iter()
-      .skip(p.first)
-      .take(Page::slots(l) + 1)
-      .enumerate()
-    {
-      let d = &p.devices[i];
+    let entries = std::iter::once(None).chain(visible.iter().map(|&i| Some(i)));
+    for (n, entry) in entries.skip(p.first).take(Page::slots(l) + 1).enumerate() {
       self.at(START + n as i32 * DEVICE);
-      if i == p.selected && !p.combined {
+      let open = entry.map_or(p.combined, |i| i == p.selected && !p.combined);
+      if open {
         self.tile([MARGIN, 0, RAIL - MARGIN, DEVICE - 5], 12, c.panel, c.line);
         self.mark(MARGIN, 34);
       }
       let w = RAIL - MARGIN - 110;
       let x = MARGIN + 13;
+      let Some(i) = entry else {
+        let count = match visible.len() {
+          1 => "1 device".into(),
+          n => format!("{n} devices"),
+        };
+        self.text("All devices", [x, 16, w, 20], BODY, c.text, DT_LEFT);
+        self.text(&count, [x, 35, w, 18], SMALL, c.muted, DT_LEFT);
+        continue;
+      };
+      let d = &p.devices[i];
       self.text(&d.name, [x, 7, w, 20], BODY, c.text, DT_LEFT);
       let detail = d.details.first().map_or("", String::as_str);
       let detail = detail.split("    ").last().unwrap_or("").trim();
@@ -50,30 +56,27 @@ impl Painter {
     };
     self.text(name, [x, 14, w * 6 / 10, 42], TITLE, c.text, DT_LEFT);
     p.tabs.set(0);
-    if let Some(d) = selected {
+    if let Some(d) = selected.filter(|_| !p.combined) {
       let tabs = x + self.wide(name, TITLE).min(w * 6 / 10) + 15;
       p.tabs.set(tabs);
-      let active = if p.combined { 2 } else { usize::from(p.detail) };
-      let used = self.segments([tabs, 20, 31], &TABS, active, BODY);
-      if !p.combined {
-        let text = if d.id == "cpu" {
-          &v.processor
-        } else {
-          d.details.first().map_or("", String::as_str)
-        };
-        let start = tabs + used + 20;
-        self.text(
-          text,
-          [start, 14, (x + w - start).max(0), 42],
-          STRONG,
-          c.muted,
-          DT_LEFT,
-        );
-      }
+      let used = self.segments([tabs, 20, 31], &TABS, usize::from(p.detail()), BODY);
+      let text = if d.id == "cpu" {
+        &v.processor
+      } else {
+        d.details.first().map_or("", String::as_str)
+      };
+      let start = tabs + used + 20;
+      self.text(
+        text,
+        [start, 14, (x + w - start).max(0), 42],
+        STRONG,
+        c.muted,
+        DT_LEFT,
+      );
     }
     self.clip([left + 1, p.top(), width - 2, bottom - p.top() - 2]);
     let y0 = p.top() - p.offset as i32;
-    if let Some(d) = selected.filter(|_| !p.combined && !p.detail) {
+    if let Some(d) = selected.filter(|_| !p.combined && !p.detail()) {
       self.device_page(p, d, y0, [x, w]);
     } else {
       self.device_grid(l, p, y0, [x, w]);
