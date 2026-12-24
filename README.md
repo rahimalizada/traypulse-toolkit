@@ -24,6 +24,7 @@ on while you are away from it, all on about 1.5 MB of memory.
 
 The installer, Store package and portable zips include `traypulse-processes.exe`.
 It uses native Windows controls and pauses sampling while minimized.
+A tab opens with what it last showed, including its search, and then updates.
 Closing the window exits the companion and leaves the tray app running.
 
 The first start shows a welcome page with three choices (theme, start with
@@ -102,8 +103,8 @@ chart to inspect that device.
   Ctrl+C copies the current details or the visible overview. Adapter details
   can include IP addresses.
 - Space pauses or resumes collection. F5 requests a sample. Esc returns to
-  Processes when the search field is inactive. Leaving Performance releases
-  device history and resets the view. No separate service is required.
+  Processes when the search field is inactive. Leaving Performance keeps
+  the charts and the view. No separate service is required.
 
 NVMe drives show their temperature, read every 10 seconds. History records it,
 and the desktop and taskbar monitors can show the warmest drive.
