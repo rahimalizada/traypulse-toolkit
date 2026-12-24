@@ -5,6 +5,21 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.15.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.14.1...v0.15.0) (2026-12-24)
+
+
+### Features
+
+* **app:** All devices in the Performance list, view kept per device ([#42](https://github.com/rahimalizada/traypulse-toolkit/issues/42)) ([1ae960d](https://github.com/rahimalizada/traypulse-toolkit/commit/1ae960dc36a5c64db8b6e1c3b0d5e14a4c23812a4c3d05b7cd56322e6ba68a46))
+* **app:** performance charts look like the Processes cards ([#43](https://github.com/rahimalizada/traypulse-toolkit/issues/43)) ([3a4e932](https://github.com/rahimalizada/traypulse-toolkit/commit/3a4e9325ab780ed221698c9e5aa2f7128c93cd0f54f987f40f270e2566e13639))
+* **app:** performance charts record all the time ([#41](https://github.com/rahimalizada/traypulse-toolkit/issues/41)) ([65aa204](https://github.com/rahimalizada/traypulse-toolkit/commit/65aa20420e9154fd479c5554674b2e8c382bcb6d1194c649a66d58e81c448d35))
+* **app:** tabs open with what they last showed ([#40](https://github.com/rahimalizada/traypulse-toolkit/issues/40)) ([6f1ba5e](https://github.com/rahimalizada/traypulse-toolkit/commit/6f1ba5e59c7cdf23a6197b889d12ed063abc900f5809b259877a22325aacc67a))
+
+
+### Bug Fixes
+
+* **app:** open the Processes window once and fully drawn ([#38](https://github.com/rahimalizada/traypulse-toolkit/issues/38)) ([c141ac9](https://github.com/rahimalizada/traypulse-toolkit/commit/c141ac9fedbcb05b74cf53adc4dc27c11435c78d1cff3b8da769c618669344b4))
+
 ## [0.14.1](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.14.0...v0.14.1) (2026-12-22)
 
 
