@@ -5,6 +5,21 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.17.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.16.0...v0.17.0) (2026-12-25)
+
+
+### Features
+
+* **app:** give every button a tooltip with its name and what it does ([#52](https://github.com/rahimalizada/traypulse-toolkit/issues/52)) ([c911461](https://github.com/rahimalizada/traypulse-toolkit/commit/c911461c52a5e527ebada1564823d2365e4fc8eaa52abff1b349ac5003ad1eb2))
+* **app:** make the kernel time line on the CPU chart optional, off at first ([#49](https://github.com/rahimalizada/traypulse-toolkit/issues/49)) ([3302bde](https://github.com/rahimalizada/traypulse-toolkit/commit/3302bde36944f5d32aaf58bed17c4e4016c14e29efd4ad8987b108ba269b7b9b))
+* **app:** show low-power efficiency cores in their own color ([#48](https://github.com/rahimalizada/traypulse-toolkit/issues/48)) ([735ccb2](https://github.com/rahimalizada/traypulse-toolkit/commit/735ccb2e67d2cd3f6b4d5ba7e569b7a1e9d8df4e7268e0ecf0be9a11f71f8b62))
+* **app:** show the CPU's facts in groups with names and values lined up ([#51](https://github.com/rahimalizada/traypulse-toolkit/issues/51)) ([873a5d2](https://github.com/rahimalizada/traypulse-toolkit/commit/873a5d2f637da11c353fd445b07eea51a68239d3efa8e0ba0ccdc0cf3ab6d081))
+
+
+### Bug Fixes
+
+* **app:** show the TrayPulse icon on the taskbar ([#53](https://github.com/rahimalizada/traypulse-toolkit/issues/53)) ([c05100d](https://github.com/rahimalizada/traypulse-toolkit/commit/c05100d26de4cbf48606abc10e259bab735287ee609a254acbc1a77b297a5d2b))
+
 ## [0.16.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.15.0...v0.16.0) (2026-12-25)
 
 
