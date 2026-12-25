@@ -25,12 +25,17 @@ pub struct Plot {
   pub device: usize,
 }
 /// How many readings of a device are shown large. A processor's others are per core.
+/// None when the device has groups: they hold its readings.
 pub fn figures(d: &Reading) -> usize {
-  d.charts.len().min(if d.id == "cpu" { 3 } else { 9 })
+  if !d.groups.is_empty() {
+    return 1;
+  }
+  d.charts.len().min(9)
 }
-/// The hardware facts, one per line.
+/// The hardware facts, one per line. None when the device has groups.
 pub fn facts(d: &Reading) -> impl Iterator<Item = &str> {
-  let parts = d.details.iter().flat_map(|s| s.split("    "));
+  let lines = d.details.iter().filter(|_| d.groups.is_empty());
+  let parts = lines.flat_map(|s| s.split("    "));
   parts.map(str::trim).filter(|s| !s.is_empty())
 }
 pub const CPU: u32 = 0x0e8abf;
@@ -41,12 +46,42 @@ pub const GPU: u32 = 0xd6336c;
 pub const EFFICIENCY: u32 = 0x3b67d6;
 pub const LOW_POWER: u32 = 0xa63fbf;
 
+/// Facts under one heading.
+pub struct Group {
+  pub name: &'static str,
+  pub rows: Vec<Fact>,
+}
+pub struct Fact {
+  pub name: &'static str,
+  pub value: String,
+  /// The color of the charts it is about.
+  pub color: Option<u32>,
+}
+fn fact(name: &'static str, value: String) -> Fact {
+  Fact {
+    name,
+    value,
+    color: None,
+  }
+}
+/// Height of a fact, and of a group's heading.
+pub const FACT: i32 = 24;
+pub const HEADING: i32 = 32;
+/// How many groups fit side by side, and the height of a row of them.
+pub fn grouping(d: &Reading, w: i32) -> (usize, i32) {
+  let most = d.groups.iter().map(|g| g.rows.len()).max().unwrap_or(0);
+  let columns = (w / 210).clamp(1, d.groups.len().max(1) as i32);
+  (columns as usize, HEADING + most as i32 * FACT + 16)
+}
+
 pub struct Reading {
   pub id: String,
   pub name: String,
   pub color: u32,
   pub charts: Vec<Chart>,
   pub details: Vec<String>,
+  /// Shown instead of the details.
+  pub groups: Vec<Group>,
 }
 pub struct Chart {
   pub name: String,
@@ -75,6 +110,7 @@ impl Reading {
       color,
       charts: vec![],
       details: vec![],
+      groups: vec![],
     }
   }
   fn add(&mut self, name: &str, value: Option<f64>, unit: &'static str) {
@@ -377,11 +413,6 @@ impl Sampler {
       "%",
     );
     d.details.push(self.hardware.cpu.clone());
-    d.details.push(self.hardware.topology.clone());
-    d.details.push(self.hardware.cache.clone());
-    d.details.push(
-      "Temperature, package power and power limits unavailable without sensor support".into(),
-    );
     let mut cores = BTreeMap::new();
     for name in self
       .hardware
@@ -408,26 +439,38 @@ impl Sampler {
         };
       }
     }
-    if let Some(speed) = d.charts[1].value {
-      d.details
-        .push(format!("Average processor frequency {speed:.0} MHz"));
-    }
-    for (class, name) in [("P", "P-cores"), ("E", "E-cores")] {
+    let shown = |c: &Chart| c.format(c.value);
+    let mut speed = vec![fact("Average", shown(&d.charts[1]))];
+    let mut activity = vec![fact("Kernel", shown(&d.charts[2]))];
+    for (class, name, color) in [("P", "P-cores", CPU), ("E", "E-cores", EFFICIENCY)] {
       let classes = &self.hardware.classes;
       let speeds = freq.iter().filter(|(k, _)| classes.get(*k) == Some(&class));
       let (n, sum) = speeds.fold((0, 0.), |(n, sum), (_, v)| (n + 1, sum + v));
       if n > 0 {
-        d.details
-          .push(format!("{name} average {:.2} GHz", sum / n as f64 / 1000.));
+        speed.push(Fact {
+          color: Some(color),
+          ..fact(name, format!("{:.2} GHz", sum / n as f64 / 1000.))
+        });
       }
     }
-    if let [Some(a), Some(b), Some(c)] =
-      ["% C1 Time", "% C2 Time", "% C3 Time"].map(|n| self.single(n))
-    {
-      d.details.push(format!(
-        "Time in idle states  C1 {a:.0}% · C2 {b:.0}% · C3 {c:.0}%"
-      ));
+    for (name, counter) in [
+      ("Idle C1", "% C1 Time"),
+      ("Idle C2", "% C2 Time"),
+      ("Idle C3", "% C3 Time"),
+    ] {
+      if let Some(n) = self.single(counter) {
+        activity.push(fact(name, format!("{n:.0}%")));
+      }
     }
+    let fixed = self.hardware.facts.iter();
+    let fixed = fixed.map(|(name, value)| fact(name, value.clone()));
+    d.groups = [
+      ("Speed", speed),
+      ("Activity", activity),
+      ("Processor", fixed.collect()),
+    ]
+    .map(|(name, rows)| Group { name, rows })
+    .into();
     d
   }
   fn disks(&mut self, physical: bool, details: bool, devices: &mut Vec<Reading>) {
@@ -908,13 +951,19 @@ impl Page {
   pub fn top(&self) -> i32 {
     START + 60
   }
+  /// Width of everything under the device's name.
+  pub fn width(l: Layout) -> i32 {
+    l.width - RAIL - 22 - MARGIN - 50
+  }
   /// Height of everything under the device's name.
   pub fn height(&self, l: Layout) -> usize {
     let grid = self.charts().len().div_ceil(self.columns(l)) as i32 * PLOT;
     let Some(d) = self.selected_device().filter(|_| !self.combined) else {
       return grid as usize;
     };
-    let facts = facts(d).count() as i32 * 24;
+    let (columns, tall) = grouping(d, Self::width(l));
+    let groups = d.groups.len().div_ceil(columns) as i32 * tall;
+    let facts = groups + facts(d).count() as i32 * 24;
     let height = if self.detail() {
       grid + facts
     } else {
@@ -987,6 +1036,11 @@ impl Page {
           .map(|c| format!("{}\t{}", c.name, c.format(c.value))),
       );
       lines.extend(d.details.iter().cloned());
+      let facts = d.groups.iter().flat_map(|g| {
+        let line = |f: &Fact| format!("{} {}\t{}", g.name, f.name, f.value);
+        g.rows.iter().map(line).collect::<Vec<_>>()
+      });
+      lines.extend(facts);
     }
     lines.join("\r\n")
   }

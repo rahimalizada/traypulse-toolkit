@@ -114,10 +114,42 @@ impl Painter {
       self.text(&chart.name, [left, 0, step - 8, 20], BODY, c.muted, DT_LEFT);
       self.reading(&chart.format(chart.value), [left, 19, step], false, false);
     }
+    self.groups(d, y0 + top, [x, w]);
     let left = x + 3 * step + 10;
     for (i, line) in facts(d).enumerate() {
       self.at(y0 + top + i as i32 * 24);
       self.text(line, [left, 0, x + w - left, 24], BODY, c.text, DT_LEFT);
+    }
+  }
+
+  /// A device's facts in groups side by side, each a heading with names and values.
+  unsafe fn groups(&self, d: &Reading, top: i32, [x, w]: [i32; 2]) {
+    let c = self.colors;
+    let (columns, tall) = grouping(d, w);
+    let step = (w + 28) / columns as i32;
+    for (i, group) in d.groups.iter().enumerate() {
+      let left = x + (i % columns) as i32 * step;
+      let width = step - 28;
+      let y = top + (i / columns) as i32 * tall;
+      self.at(y);
+      self.text(group.name, [left, 0, width, 24], STRONG, c.text, DT_LEFT);
+      self.fill(left, 26, width, 1, c.line);
+      for (j, f) in group.rows.iter().enumerate() {
+        self.at(y + HEADING + j as i32 * FACT);
+        if let Some(color) = f.color {
+          self.dot(left, 12, color);
+        }
+        let indent = if f.color.is_some() { 14 } else { 0 };
+        let room = width - indent - self.wide(&f.value, BODY) - 8;
+        self.text(
+          f.name,
+          [left + indent, 0, room.max(0), 24],
+          BODY,
+          c.muted,
+          DT_LEFT,
+        );
+        self.text(&f.value, [left, 0, width, 24], BODY, c.text, DT_RIGHT);
+      }
     }
   }
 
@@ -145,6 +177,7 @@ impl Painter {
     }
     if let Some(d) = p.selected_device().filter(|_| !p.combined) {
       let top = y0 + charts.len().div_ceil(columns) as i32 * PLOT;
+      self.groups(d, top, [x, w]);
       for (i, line) in facts(d).enumerate() {
         self.at(top + i as i32 * 24);
         self.text(line, [x, 0, w, 24], BODY, c.text, DT_LEFT);
