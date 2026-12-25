@@ -39,6 +39,7 @@ pub const DISK: u32 = 0xc27a05;
 pub const NETWORK: u32 = 0x1f9d55;
 pub const GPU: u32 = 0xd6336c;
 pub const EFFICIENCY: u32 = 0x3b67d6;
+pub const LOW_POWER: u32 = 0xa63fbf;
 
 pub struct Reading {
   pub id: String,
@@ -400,7 +401,11 @@ impl Sampler {
       let class = self.hardware.classes.get(*name).copied().unwrap_or("CPU");
       d.add(&format!("{class} {i}"), load.get(*name).copied(), "%");
       if class == "E" {
-        d.charts.last_mut().unwrap().color = EFFICIENCY;
+        d.charts.last_mut().unwrap().color = if self.hardware.low_power.contains(*name) {
+          LOW_POWER
+        } else {
+          EFFICIENCY
+        };
       }
     }
     if let Some(speed) = d.charts[1].value {

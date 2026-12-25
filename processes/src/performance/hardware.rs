@@ -14,6 +14,8 @@ pub(super) struct Hardware {
   pub cache: String,
   pub topology: String,
   pub classes: HashMap<String, &'static str>,
+  /// The efficiency cores that are low-power ones.
+  pub low_power: HashSet<String>,
   pub modules: Vec<String>,
   batteries: Option<(Instant, Vec<String>)>,
   disks: HashMap<u32, (Instant, Vec<String>, Option<f64>)>,
@@ -23,13 +25,14 @@ pub(super) struct Hardware {
 }
 impl Hardware {
   pub fn new() -> Self {
-    let (classes, topology) = cpu_sets();
+    let (classes, low_power, topology) = cpu_sets();
     let mut h = Self {
       cpu: sample::processor_name(),
       adapters: adapters(),
       cache: cache_info(),
       topology,
       classes,
+      low_power,
       modules: vec![],
       batteries: None,
       disks: HashMap::new(),
@@ -574,7 +577,7 @@ unsafe fn displays(adapter: &str) -> Vec<String> {
   lines
 }
 
-fn cpu_sets() -> (HashMap<String, &'static str>, String) {
+fn cpu_sets() -> (HashMap<String, &'static str>, HashSet<String>, String) {
   let mut classes = HashMap::new();
   let mut cores = HashSet::new();
   let mut cpus = vec![];
@@ -605,6 +608,14 @@ fn cpu_sets() -> (HashMap<String, &'static str>, String) {
   }
   let max = cpus.iter().map(|c| c.EfficiencyClass).max();
   let hybrid = cpus.iter().any(|c| Some(c.EfficiencyClass) != max);
+  // Windows gives both kinds of efficiency core the same class; the low-power ones
+  // sit apart from the performance cores' last-level cache.
+  let near: HashSet<_> = cpus
+    .iter()
+    .filter(|c| Some(c.EfficiencyClass) == max)
+    .map(|c| (c.Group, c.LastLevelCacheIndex))
+    .collect();
+  let (mut low_power, mut ordinary) = (HashSet::new(), false);
   for c in cpus {
     cores.insert((c.Group, c.CoreIndex));
     let class = if !hybrid {
@@ -614,7 +625,19 @@ fn cpu_sets() -> (HashMap<String, &'static str>, String) {
     } else {
       "E"
     };
-    classes.insert(format!("{},{}", c.Group, c.LogicalProcessorIndex), class);
+    let name = format!("{},{}", c.Group, c.LogicalProcessorIndex);
+    if class == "E" {
+      if near.contains(&(c.Group, c.LastLevelCacheIndex)) {
+        ordinary = true;
+      } else {
+        low_power.insert(name.clone());
+      }
+    }
+    classes.insert(name, class);
+  }
+  // With one kind of efficiency core there is nothing to tell apart.
+  if !ordinary {
+    low_power.clear();
   }
   let label = if classes.is_empty() {
     "Topology unavailable".into()
@@ -630,7 +653,7 @@ fn cpu_sets() -> (HashMap<String, &'static str>, String) {
       }
     )
   };
-  (classes, label)
+  (classes, low_power, label)
 }
 
 // SMBIOS Type 17 memory devices. Firmware tables can end midway through a record.
