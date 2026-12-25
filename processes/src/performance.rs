@@ -699,6 +699,8 @@ pub struct Page {
   /// The All devices entry is open, not a single device.
   pub combined: bool,
   pub auto: bool,
+  /// Draws the processor's kernel time as a second, dashed curve.
+  pub kernel: bool,
   pub filter: usize,
   /// Names of the devices that open on Details instead of Overview. Not ids: a GPU's
   /// changes when Windows restarts.
@@ -716,6 +718,9 @@ pub struct Page {
 pub const PERIODS: [u64; 3] = [60, 120, 300];
 pub const FILTERS: [&str; 3] = ["All cores", "P-cores", "E-cores"];
 
+/// The line for the kernel time option in the saved view. No device has this name.
+const KERNEL: &str = "*Kernel time";
+
 fn views_path() -> Option<PathBuf> {
   Some(
     PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
@@ -731,14 +736,17 @@ impl Page {
     Self::with_views(&text.unwrap_or_default())
   }
   fn with_views(text: &str) -> Self {
+    let mut detailed: HashSet<_> = text.lines().map(String::from).collect();
     Self {
-      detailed: text.lines().map(String::from).collect(),
+      kernel: detailed.remove(KERNEL),
+      detailed,
       ..Default::default()
     }
   }
-  /// The devices that open on Details, one on each line.
+  /// The devices that open on Details, one on each line, and the kernel time option.
   fn views(&self) -> String {
     let mut names: Vec<_> = self.detailed.iter().map(String::as_str).collect();
+    names.extend(self.kernel.then_some(KERNEL));
     names.sort_unstable();
     names.join("\n")
   }
@@ -1005,6 +1013,7 @@ impl Page {
     }
     tools::add(m, 30, "Automatic chart scale", self.auto);
     if cpu && !self.combined {
+      tools::add(m, 31, "Show kernel time", self.kernel);
       AppendMenuW(m, MF_SEPARATOR, 0, null());
       for (i, label) in FILTERS.iter().enumerate() {
         AppendMenuW(
@@ -1057,6 +1066,10 @@ impl Page {
       }
       20..=22 => self.seconds = cmd - 20,
       30 => self.auto = !self.auto,
+      31 => {
+        self.kernel = !self.kernel;
+        self.save();
+      }
       _ => {}
     }
     self.clamp(l);
@@ -1151,7 +1164,7 @@ mod tests {
     assert_eq!((p.entries(), p.entry()), (1, 0));
   }
   #[test]
-  fn a_new_page_opens_each_device_as_it_was_last_left() {
+  fn a_new_page_opens_as_it_was_last_left() {
     let l = Layout::new(900, 600, false);
     let ids = ["cpu", "Disk 0 C: D:", "GPU 0"];
     let mut p = Page::with_views("");
@@ -1169,6 +1182,11 @@ mod tests {
     next.select(0);
     next.set_detail(false);
     assert_eq!(next.views(), "Disk 0 C: D:");
+    assert!(!next.kernel);
+    next.kernel = true;
+    let last = Page::with_views(&next.views());
+    assert!(last.kernel);
+    assert_eq!(last.detailed, next.detailed);
   }
   #[test]
   fn history_has_time_and_sample_limits() {
