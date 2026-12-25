@@ -7,12 +7,13 @@ use windows_sys::Win32::{
   System::{Ioctl::*, Power::*, IO::DeviceIoControl},
 };
 
+type Facts = Vec<(&'static str, String)>;
 #[derive(Default)]
 pub(super) struct Hardware {
   pub cpu: String,
   pub adapters: HashMap<String, (String, Vec<String>)>,
-  pub cache: String,
-  pub topology: String,
+  /// The processor's fixed facts, as name and value.
+  pub facts: Facts,
   pub classes: HashMap<String, &'static str>,
   /// The efficiency cores that are low-power ones.
   pub low_power: HashSet<String>,
@@ -25,12 +26,12 @@ pub(super) struct Hardware {
 }
 impl Hardware {
   pub fn new() -> Self {
-    let (classes, low_power, topology) = cpu_sets();
+    let (classes, low_power, mut facts) = cpu_sets();
+    facts.extend(cache_info());
     let mut h = Self {
       cpu: sample::processor_name(),
       adapters: adapters(),
-      cache: cache_info(),
-      topology,
+      facts,
       classes,
       low_power,
       modules: vec![],
@@ -379,7 +380,7 @@ fn addresses() -> Option<HashMap<u64, Vec<String>>> {
   Some(map)
 }
 
-fn cache_info() -> String {
+fn cache_info() -> Facts {
   let mut cache = [0u64; 3];
   let mut sockets = 0;
   unsafe {
@@ -388,7 +389,7 @@ fn cache_info() -> String {
     let mut buf = vec![0u64; (n as usize).div_ceil(8)];
     if n == 0 || GetLogicalProcessorInformationEx(RelationAll, buf.as_mut_ptr().cast(), &mut n) == 0
     {
-      return "Cache details unavailable".into();
+      return vec![];
     }
     let mut pos = 0;
     while pos + 8 <= n as usize {
@@ -410,8 +411,14 @@ fn cache_info() -> String {
       pos += size;
     }
   }
-  let [a, b, c] = cache.map(|n| metric(1, (n > 0).then_some(n as f64)));
-  format!("Sockets {sockets}    L1 {a}    L2 {b}    L3 {c}")
+  let sizes = cache.map(|n| metric(1, (n > 0).then_some(n as f64)));
+  // One unit for the three when they share it.
+  let numbers = sizes.each_ref().map(|s| s.strip_suffix(" MB"));
+  let sizes = match numbers {
+    [Some(a), Some(b), Some(c)] => format!("{a} / {b} / {c} MB"),
+    _ => sizes.join(" / "),
+  };
+  vec![("Sockets", sockets.to_string()), ("L1 / L2 / L3", sizes)]
 }
 
 // Match PDH's LUID to a Windows adapter. Never assume display order equals counter order.
@@ -577,7 +584,7 @@ unsafe fn displays(adapter: &str) -> Vec<String> {
   lines
 }
 
-fn cpu_sets() -> (HashMap<String, &'static str>, HashSet<String>, String) {
+fn cpu_sets() -> (HashMap<String, &'static str>, HashSet<String>, Facts) {
   let mut classes = HashMap::new();
   let mut cores = HashSet::new();
   let mut cpus = vec![];
@@ -639,21 +646,15 @@ fn cpu_sets() -> (HashMap<String, &'static str>, HashSet<String>, String) {
   if !ordinary {
     low_power.clear();
   }
-  let label = if classes.is_empty() {
-    "Topology unavailable".into()
+  let facts = if classes.is_empty() {
+    vec![]
   } else {
-    format!(
-      "{} cores    {} logical processors{}",
-      cores.len(),
-      classes.len(),
-      if hybrid {
-        "    P · Performance     E · Efficiency"
-      } else {
-        ""
-      }
-    )
+    vec![
+      ("Cores", cores.len().to_string()),
+      ("Logical processors", classes.len().to_string()),
+    ]
   };
-  (classes, low_power, label)
+  (classes, low_power, facts)
 }
 
 // SMBIOS Type 17 memory devices. Firmware tables can end midway through a record.
