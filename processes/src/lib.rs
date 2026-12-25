@@ -1117,7 +1117,7 @@ impl Window {
       }
       let page = match &mut self.page {
         Some(p) => p,
-        None => self.kept.page.get_or_insert_with(Default::default),
+        None => self.kept.page.get_or_insert_with(performance::Page::new),
       };
       page.refresh(frame, self.layout);
     }
@@ -1221,7 +1221,7 @@ impl Window {
       performance,
       &mut self.page,
       &mut kept.page,
-      Default::default,
+      performance::Page::new,
     );
     swap(
       services,
