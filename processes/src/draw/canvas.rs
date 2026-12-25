@@ -45,13 +45,11 @@ struct Frame {
   clip: RECT,
 }
 
-/// How a curve is filled and drawn. Lengths are logical pixels.
+/// How a curve is filled and drawn.
 #[derive(Clone, Copy, Default)]
 pub struct Stroke {
   /// Percent of the line color at the top of the area under the curve.
   pub fill: f32,
-  /// Distance over which the curve fades in from the left.
-  pub fade: i32,
   pub dashed: bool,
 }
 
@@ -565,7 +563,6 @@ impl Painter {
     let top = r.top.max(f.clip.top);
     let floor = r.bottom.min(f.clip.bottom);
     let height = (r.bottom - r.top).max(1) as f32;
-    let fade = self.px(s.fade).max(1) as f32;
     let (dash, on) = (self.px(7), self.px(4));
     let mut before = at(first as f32 - ox);
     for x in first..last {
@@ -578,15 +575,10 @@ impl Painter {
       let trim = ((hi - lo) / 2.).min(0.5);
       lo += trim;
       hi -= trim;
-      let show = if s.fade > 0 {
-        ((x - first) as f32 / fade).clamp(0.12, 1.)
-      } else {
-        1.
-      };
       let line = if s.dashed && (x - first) % dash >= on {
         0.
       } else {
-        show
+        1.
       };
       let start = ((lo - half - 1.).floor() as i32).max(top);
       let end = if s.fill > 0. {
@@ -599,7 +591,7 @@ impl Painter {
         let p = &mut *f.bits.add((y * f.width + x) as usize);
         if s.fill > 0. && center > lo {
           let depth = (r.bottom as f32 - center) / height;
-          *p = mix(*p, color, s.fill * depth * show);
+          *p = mix(*p, color, s.fill * depth);
         }
         let away = (lo - center).max(center - hi).max(0.);
         *p = mix(*p, color, (half + 0.5 - away).clamp(0., 1.) * line);
