@@ -530,6 +530,32 @@ impl Painter {
     }
   }
 
+  /// A rounded box with a thin border that lets a little of what is under it show.
+  pub unsafe fn veil(&self, area: [i32; 4], round: i32, color: u32, border: u32) {
+    let r = self.device(area);
+    let f = self.frame.get();
+    if f.bits.is_null() {
+      return;
+    }
+    GdiFlush();
+    let radius = self.px(round) as f32 / 2.;
+    for y in r.top.max(f.clip.top)..r.bottom.min(f.clip.bottom) {
+      let dy = (y - r.top).min(r.bottom - 1 - y) as f32 + 0.5;
+      for x in r.left.max(f.clip.left)..r.right.min(f.clip.right) {
+        let dx = (x - r.left).min(r.right - 1 - x) as f32 + 0.5;
+        let depth = if dx < radius && dy < radius {
+          radius - (radius - dx).hypot(radius - dy)
+        } else {
+          dx.min(dy)
+        };
+        let inside = (depth - 0.5).clamp(0., 1.);
+        let p = &mut *f.bits.add((y * f.width + x) as usize);
+        *p = mix(*p, border, (depth + 0.5).clamp(0., 1.) - inside);
+        *p = mix(*p, color, inside * 0.78);
+      }
+    }
+  }
+
   /// A smooth curve through `points`, in device pixels from the drawing origin.
   pub unsafe fn curve(&self, points: &[[f32; 2]], area: [i32; 4], color: u32, s: Stroke) {
     let f = self.frame.get();
