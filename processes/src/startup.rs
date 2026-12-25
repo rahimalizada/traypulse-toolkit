@@ -11,8 +11,16 @@ mod catalog;
 mod classic;
 pub const COLUMNS: [&str; 5] = ["Name", "Publisher", "Status", "Location", "Command"];
 pub const BUTTONS: [(i32, &str, &str); 2] = [
-  (69, "\u{e81d}", "Open file location"),
-  (29, "\u{e712}", "More startup actions"),
+  (
+    69,
+    "\u{e81d}",
+    "Open file location\nShows the selected item's file in Explorer.",
+  ),
+  (
+    29,
+    "\u{e712}",
+    "More\nMore actions for the selected startup item.",
+  ),
 ];
 #[derive(Clone, PartialEq)]
 enum Source {

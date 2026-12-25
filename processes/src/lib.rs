@@ -77,6 +77,20 @@ const HEADER: i32 = 224;
 const TOP: i32 = 277;
 const ROW: i32 = 30;
 const FOOT: i32 = 32;
+const PICK_HINT: &str =
+  "Pick a window\nPoint at any window. After three seconds its process is selected.";
+/// What each page is for, in the order of `settings::PAGES`.
+const PAGE_HINTS: [&str; 9] = [
+  "Running programs and what they use. Click again for views.",
+  "Live charts for each device.",
+  "Browse and manage Windows services.",
+  "Choose what starts with Windows.",
+  "Network connections and open ports.",
+  "Recorded readings and watched programs.",
+  "Tray icons, monitors and warnings.",
+  "Preferences, shortcuts and help.",
+  "Version, links, privacy and licenses.",
+];
 const PANEL: i32 = 349;
 const MARGIN: i32 = 13;
 const BAR: i32 = 10;
@@ -158,6 +172,82 @@ impl View {
       s.uptime / 1440,
       s.uptime / 60 % 24
     )
+  }
+  /// Tooltips of the Processes page's column titles and details pane.
+  fn hints(&self, l: Layout, add: &mut impl FnMut(i32, i32, i32, i32, &str)) {
+    for slot in 0..SLOTS {
+      let Some(i) = self.browser.visible(slot) else {
+        break;
+      };
+      let help=match i{
+        0=>"Friendly name and executable. Ctrl+click selects multiple processes.",
+        2|17|18=>"Percentage of total logical CPU capacity",
+        3=>"Resident working set, including shared pages",
+        4|5|34|64=>"All process I/O, including file, network and device transfers per second",
+        6=>"Busiest GPU engine",
+        19=>"Private working set",
+        20=>"Estimated shared working set",
+        35..=37|41..=43=>"Cumulative process I/O since launch",
+        38..=40=>"I/O operations per second",
+        48=>"Account and connection state of the Windows session",
+        60=>"May contain sensitive data. Check before exporting.",
+        66|67=>"Observed physical disk bytes per second. A dash means tracking is unavailable or warming up.",
+        68|69=>"Observed disk operations per second",
+        70..=73=>"Observed since continuous sampling began, excluding unattributed operations",
+        74..=76=>"TCP and UDP bytes per second. A dash means tracking is unavailable or warming up.",
+        77=>"Relative impact estimated from the larger of CPU and GPU load. No wattage reading.",
+        78=>"One-minute exponential average of estimated impact",
+        _=>"Click to sort. Drag to reorder, or drag the left edge to resize.",
+      };
+      add(
+        l.column(slot),
+        l.header(),
+        l.column(slot + 1) - l.column(slot),
+        TOP - HEADER,
+        &format!("{}\n{help}", LABELS[i]),
+      );
+    }
+    if !l.side {
+      return;
+    }
+    let (right, y) = (l.width - MARGIN, l.header() + 14);
+    let copy = if self.selected.is_some() {
+      "Copy details\nCopies the selected process's details."
+    } else {
+      "Copy details\nCopies the processor's name and the memory size."
+    };
+    add(right - 80, y, 29, 30, copy);
+    add(
+      right - 51,
+      y,
+      30,
+      30,
+      "Hide details\nCloses this pane. The toolbar button brings it back.",
+    );
+    if self.selected.is_some() {
+      let [[x, y, w, h], tree] = l.side_buttons();
+      add(
+        x,
+        y,
+        w,
+        h,
+        "End task\nCloses the selected process. Unsaved work in it is lost.",
+      );
+      let [x, y, w, h] = tree;
+      add(
+        x,
+        y,
+        w,
+        h,
+        "End process tree\nCloses the selected process and every process it started.",
+      );
+    } else {
+      let x = l.end + BAR + 17;
+      let y = l.header() + TIPS - self.side_offset;
+      if self.side_offset < 20 {
+        add(x, y, l.panel - 38, 33, "Tips\nShows or hides the tips.");
+      }
+    }
   }
   pub fn access(&self) -> &'static str {
     match self.admin {
@@ -505,7 +595,8 @@ enum Request {
 struct Window {
   edit: HWND,
   tips: HWND,
-  hints: Vec<Vec<u16>>,
+  /// Each tooltip's area in pixels and its text.
+  hints: Vec<([i32; 4], Vec<u16>)>,
   dpi: i32,
   layout: Layout,
   view: View,
@@ -781,36 +872,43 @@ impl Window {
       uFlags: TTF_SUBCLASS,
       ..zeroed()
     };
-    for id in 1..=self.hints.len() {
-      tool.uId = id;
-      SendMessageW(self.tips, TTM_DELTOOLW, 0, &tool as *const _ as isize);
-    }
-    self.hints.clear();
     let l = self.layout;
+    let mut hints = vec![];
     let mut add = |x: i32, y: i32, w: i32, h: i32, name: &str| {
       if w <= 0 {
         return;
       }
       let px = |n| scale(n, self.dpi);
-      self.hints.push(info::wide(name));
-      tool.uId = self.hints.len();
-      tool.rect = RECT {
-        left: px(x + settings::rail()),
-        top: px(y),
-        right: px(x + w + settings::rail()),
-        bottom: px(y + h),
-      };
-      tool.lpszText = self.hints.last_mut().unwrap().as_mut_ptr();
-      SendMessageW(self.tips, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
+      let rail = settings::rail();
+      let area = [px(x + rail), px(y), px(x + w + rail), px(y + h)];
+      hints.push((area, info::wide(name)));
+    };
+    let simple = |add: &mut dyn FnMut(i32, i32, i32, i32, &str)| {
+      add(l.width - 45, 48, 32, 32, "More\nTools and options.");
+      add(l.width - 85, 48, 32, 32, PICK_HINT);
     };
     if self.options.is_some() {
       {
         let (edge, side, _) = settings::Page::bounds(l);
-        add(edge, STRIP + 4, side, 32, "Search settings (Ctrl+F)");
+        add(
+          edge,
+          STRIP + 4,
+          side,
+          32,
+          "Search settings (Ctrl+F)\nFinds a setting by its name or description.",
+        );
         let [x, y, w, h] = settings::Page::reset(l);
-        add(x, y, w, h, settings::hint(settings::RESET))
+        add(
+          x,
+          y,
+          w,
+          h,
+          &format!("Reset\n{}", settings::hint(settings::RESET)),
+        )
       }
+      simple(&mut add)
     } else if self.about.is_some() {
+      simple(&mut add)
     } else if self.components.is_some() {
       let (edge, side, _) = settings::Page::bounds(l);
       add(
@@ -818,17 +916,11 @@ impl Window {
         components::NAV_TOP,
         side,
         5 * settings::NAV_STEP,
-        "Use left and right arrow keys to switch sections",
+        "Sections\nClick one, or use the left and right arrow keys.",
       );
-    } else if self.timeline.is_some() {
-      add(
-        l.width - 45,
-        48,
-        32,
-        32,
-        "Recording, storage, events and keyboard controls",
-      );
-      add(l.width - 85, 48, 32, 32, "Go to selected process");
+      simple(&mut add)
+    } else if let Some(p) = &self.timeline {
+      p.hints(l, &mut add);
     } else if let Some(p) = &mut self.connection {
       for (right, _, label) in connections::BUTTONS {
         add(l.width - right - 16, 48, 32, 32, label)
@@ -906,97 +998,135 @@ impl Window {
       add(MARGIN,STRIP,l.width-2*MARGIN,36,"Click to sort. Right-click to filter a column. Drag a divider to resize or double-click to reset.");
     } else if self.page.is_none() {
       for (right, label) in [
-        (350, "Group by app"),
-        (317, "Parent tree"),
-        (284, "Flat list"),
-        (251, "Columns and layout"),
-        (206, "Show focus list only"),
-        (166, "Hide or show the system session"),
-        (126, "Hide or show the details pane"),
-        (69, "Pick a window in three seconds"),
-        (29, "Tools and process actions"),
+        (350, "Apps\nGroups processes by the app they belong to."),
+        (317, "Tree\nShows each process under the one that started it."),
+        (284, "List\nShows every process on its own line."),
+        (251, "Columns and layout\nChoose, order and fit the columns."),
+        (206, "Focus list\nShows only the programs on your focus list. Click again to show all."),
+        (166, "Hide system session\nLeaves out the processes Windows runs in the background. Click again to show them."),
+        (126, "Details pane\nShows or hides the details beside the list."),
+        (69, PICK_HINT),
+        (29, "More\nTools, export and actions for the selected process."),
       ] {
         add(l.width - right - 16, 48, 32, 32, label);
       }
     } else {
-      add(l.width - 45, 48, 32, 32, "Device, chart and core options");
+      add(
+        l.width - 45,
+        48,
+        32,
+        32,
+        "More\nDevice, chart and core options.",
+      );
+      add(l.width - 85, 48, 32, 32, PICK_HINT);
+      let tabs = self.page.as_ref().map_or(0, |p| p.tabs.get());
+      if tabs > 0 {
+        let y = performance::START + 20;
+        let [(first, _), (second, _)] = performance::TABS;
+        add(
+          tabs,
+          y,
+          first,
+          31,
+          "Overview\nOne large chart with the device's main readings.",
+        );
+        add(
+          tabs + first,
+          y,
+          second,
+          31,
+          "Details\nA chart for every reading of the device.",
+        );
+      }
     }
     let mut left = MARGIN;
-    for (i, (name, width)) in tabs(l.width).enumerate() {
+    for (i, (_, width)) in tabs(l.width).enumerate() {
+      let text = format!("{}\n{}", settings::PAGES[i], PAGE_HINTS[i]);
       if settings::rail() > 0 {
-        add(-42, 38 + 38 * i as i32, 42, 38, settings::PAGES[i]);
+        add(-42, 38 + 38 * i as i32, 42, 38, &text);
         continue;
       }
-      add(
-        left,
-        49,
-        width,
-        32,
-        if name == "Processes" {
-          "Processes and views"
-        } else if name == "Performance" {
-          "Live device charts"
-        } else if name == "Services" {
-          "Browse and manage Windows services"
-        } else if name == "Startup" {
-          "Manage startup items"
-        } else if name == "Connections" {
-          "Inspect network connections and ports"
-        } else if name == "Settings" {
-          "Preferences, shortcuts and help"
-        } else if name == "Components" {
-          "Tray, monitors and warnings"
-        } else if name == "History" {
-          "Explore local recordings and process observations"
-        } else {
-          "Version, links, privacy and licenses"
-        },
-      );
+      add(left, 49, width, 32, &text);
       left += width;
     }
-    add(l.width - 184, 2, 46, 30, "Keep on top");
-    if self.page.is_some()
-      || self.services.is_some()
-      || self.startup.is_some()
-      || self.connection.is_some()
-      || self.options.is_some()
-      || self.components.is_some()
-      || self.about.is_some()
-      || self.timeline.is_some()
+    let size = if IsZoomed(hwnd) == 0 {
+      "Maximize\nFills the screen with the window."
+    } else {
+      "Restore\nBrings the window back to its earlier size."
+    };
+    for (i, text) in [
+      "Close\nCloses the window. The tray icons keep running.",
+      size,
+      "Minimize\nHides the window in the taskbar.",
+      "Keep on top\nKeeps the window above all others. Click again to turn off.",
+    ]
+    .iter()
+    .enumerate()
     {
-      return;
+      add(l.width - 46 * (i as i32 + 1), 0, 46, 32, text);
     }
-    for slot in 0..SLOTS {
-      let Some(i) = self.view.browser.visible(slot) else {
-        break;
+    if self.options.is_none() && self.about.is_none() {
+      let center = l.width / 2;
+      let search = "Search (Ctrl+F)\nFilters what the open page shows.";
+      add(center - 192, 8, 34, 32, search);
+      let clear = GetWindowTextLengthW(self.edit) > 0;
+      let text = if clear {
+        "Clear search\nEmpties the search box and shows everything again."
+      } else {
+        search
       };
-      let help=match i{
-        0=>"Friendly name and executable. Ctrl+click selects multiple processes.",
-        2|17|18=>"Percentage of total logical CPU capacity",
-        3=>"Resident working set, including shared pages",
-        4|5|34|64=>"All process I/O, including file, network and device transfers per second",
-        6=>"Busiest GPU engine",
-        19=>"Private working set",
-        20=>"Estimated shared working set",
-        35..=37|41..=43=>"Cumulative process I/O since launch",
-        38..=40=>"I/O operations per second",
-        48=>"Account and connection state of the Windows session",
-        60=>"May contain sensitive data. Check before exporting.",
-        66|67=>"Observed physical disk bytes per second. A dash means tracking is unavailable or warming up.",
-        68|69=>"Observed disk operations per second",
-        70..=73=>"Observed since continuous sampling began, excluding unattributed operations",
-        74..=76=>"TCP and UDP bytes per second. A dash means tracking is unavailable or warming up.",
-        77=>"Relative impact estimated from the larger of CPU and GPU load. No wattage reading.",
-        78=>"One-minute exponential average of estimated impact",
-        _=>"Click to sort. Drag to reorder, or drag the left edge to resize.",
+      add(center + 141, 8, 51, 32, text);
+    }
+    let foot = l.height - FOOT + 5;
+    add(
+      l.width - 326,
+      foot,
+      152,
+      22,
+      "Update interval\nChoose how often the readings are refreshed.",
+    );
+    let text = if self.view.browser.paused {
+      "Resume (Space)\nStarts updating the readings again."
+    } else {
+      "Pause (Space)\nStops updating the readings until you resume."
+    };
+    add(l.width - 173, foot, 28, 22, text);
+    let access = match self.view.admin {
+      Some(true) => "Administrator\nTrayPulse can read and manage most programs.",
+      Some(false) => "Standard user\nSome details and actions of other programs are unavailable.",
+      None => "Access unknown\nWindows did not say which rights TrayPulse runs with.",
+    };
+    add(l.width - 136, foot, 136 - MARGIN, 22, access);
+    if self.page.is_none()
+      && self.services.is_none()
+      && self.startup.is_none()
+      && self.connection.is_none()
+      && self.options.is_none()
+      && self.components.is_none()
+      && self.about.is_none()
+      && self.timeline.is_none()
+    {
+      self.view.hints(l, &mut add);
+    }
+    if hints == self.hints {
+      return; // An open tooltip stays.
+    }
+    for id in 1..=self.hints.len() {
+      tool.uId = id;
+      SendMessageW(self.tips, TTM_DELTOOLW, 0, &tool as *const _ as isize);
+    }
+    self.hints = hints;
+    for (i, (area, text)) in self.hints.iter_mut().enumerate() {
+      let [left, top, right, bottom] = *area;
+      tool.uId = i + 1;
+      tool.rect = RECT {
+        left,
+        top,
+        right,
+        bottom,
       };
-      add(
-        l.column(slot),
-        l.header(),
-        l.column(slot + 1) - l.column(slot),
-        TOP - HEADER,
-        &format!("{}\n{help}", LABELS[i]),
-      );
+      tool.lpszText = text.as_mut_ptr();
+      SendMessageW(self.tips, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
     }
   }
 
@@ -1555,6 +1685,10 @@ impl Window {
   }
 
   unsafe fn update(&mut self, hwnd: HWND) {
+    // The table pages say themselves when their tooltips change.
+    if self.connection.is_none() && self.startup.is_none() && self.services.is_none() {
+      self.tooltips(hwnd);
+    }
     let browser = &self.view.browser;
     let pace = (!browser.paused).then_some(tools::PACE[browser.interval]);
     self.recorder.run(pace);
@@ -2956,6 +3090,37 @@ mod tests {
       assert_eq!(super::GetWindowTextLengthW(w.edit), 7);
       w.switch_page(hwnd, "Performance");
       assert!(!w.page.as_ref().unwrap().devices.is_empty());
+      super::DestroyWindow(hwnd);
+    }
+  }
+  #[test]
+  fn every_button_has_a_tooltip_with_name_and_description() {
+    unsafe {
+      let (hwnd, mut w) = hidden("Processes");
+      for page in crate::settings::PAGES {
+        w.switch_page(hwnd, page);
+        w.layout = super::Layout::new(1280, 800, false);
+        w.tooltips(hwnd);
+        let foot = w.layout.height - 16;
+        let mut points = vec![(1100, 16), (1150, 16), (1200, 16), (1250, 16)];
+        points.extend([
+          (1030, foot),
+          (1120, foot),
+          (1200, foot),
+          (1211, 64),
+          (1251, 64),
+        ]);
+        for (x, y) in points {
+          let px = |v| super::scale(v, w.dpi);
+          let (x, y) = (px(x), px(y));
+          let hint = w
+            .hints
+            .iter()
+            .find(|([l, t, r, b], _)| (*l..*r).contains(&x) && (*t..*b).contains(&y));
+          let text = hint.map(|h| crate::info::string(&h.1)).unwrap_or_default();
+          assert_eq!(text.lines().count(), 2, "{page} at {x}, {y}: {text}");
+        }
+      }
       super::DestroyWindow(hwnd);
     }
   }

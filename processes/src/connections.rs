@@ -23,11 +23,11 @@ pub const COLUMNS: [&str; 8] = [
 const PROTOCOLS: [&str; 5] = ["All", "TCP", "TCPv6", "UDP", "UDPv6"];
 const STATES: [&str; 3] = ["All", "Listening", "Connected"];
 pub const BUTTONS: [(i32, &str, &str); 5] = [
-  (202, "\u{e8a9}", "Group by app"),
-  (169, "\u{e8fd}", "List"),
-  (126, "\u{ed1a}", "Hide system and unowned entries"),
-  (69, "\u{e81d}", "Go to process"),
-  (29, "\u{e712}", "More connection actions"),
+  (202, "\u{e8a9}", "Group by app\nPuts each app's connections together."),
+  (169, "\u{e8fd}", "List\nShows every connection on its own line."),
+  (126, "\u{ed1a}", "Hide system entries\nLeaves out connections of Windows and those without an owner. Click again to show them."),
+  (69, "\u{e81d}", "Go to process\nShows the selected connection's process on the Processes page."),
+  (29, "\u{e712}", "More\nMore actions for the selected connection."),
 ];
 const UNSUPPORTED: &str =
   "Only established IPv4 TCP connections with a verified, non-system owner can be closed.";
