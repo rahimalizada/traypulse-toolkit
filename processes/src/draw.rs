@@ -277,7 +277,6 @@ impl Painter {
       let n = v.history.len().min(count);
       let stroke = Stroke {
         fill: 0.2,
-        fade: w / 4,
         dashed: false,
       };
       for (j, values) in v.history.iter().skip(v.history.len() - n).enumerate() {

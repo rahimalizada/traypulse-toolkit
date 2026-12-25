@@ -234,7 +234,6 @@ impl Painter {
       let stroke = Stroke {
         fill: if dashed { 0. } else { 0.24 },
         dashed,
-        fade: w / 4,
       };
       let mut points = Vec::new();
       let mut last = None;
