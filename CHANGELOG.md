@@ -5,6 +5,15 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.16.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.15.0...v0.16.0) (2026-12-25)
+
+
+### Features
+
+* **app:** charts keep full strength up to the left edge ([#44](https://github.com/rahimalizada/traypulse-toolkit/issues/44)) ([0a2fce3](https://github.com/rahimalizada/traypulse-toolkit/commit/0a2fce3f88a141246980164b2db937e3808f11543f336bc2b955008fb979b459))
+* **app:** charts use the full width, with the number in a box on top ([#45](https://github.com/rahimalizada/traypulse-toolkit/issues/45)) ([246df19](https://github.com/rahimalizada/traypulse-toolkit/commit/246df1921cc9dbb8150b8d42450ed44cfdd3677806adab0d69ba20f897038a0a))
+* **app:** Overview or Details per device is kept after a restart ([#47](https://github.com/rahimalizada/traypulse-toolkit/issues/47)) ([f6d0b85](https://github.com/rahimalizada/traypulse-toolkit/commit/f6d0b8598c9ac626df0b65ab562e660037cc85ce6a662fa56e5463a40b1f5e60))
+
 ## [0.15.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.14.1...v0.15.0) (2026-12-24)
 
 
