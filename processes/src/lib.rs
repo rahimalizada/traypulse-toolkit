@@ -2828,6 +2828,7 @@ pub fn run_native() {
       style: CS_DBLCLKS,
       lpfnWndProc: Some(window_proc),
       hInstance: instance,
+      hIcon: LoadIconW(instance, 1 as _),
       hCursor: LoadCursorW(null_mut(), IDC_ARROW),
       lpszClassName: w!("TrayPulseProcesses"),
       ..zeroed()

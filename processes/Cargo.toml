@@ -67,3 +67,6 @@ windows-sys = { version = "0.59", features = [
   "Wdk_System_Threading",
   "Wdk_System_SystemInformation",
 ] }
+
+[build-dependencies]
+embed-resource = "3.0.12"
