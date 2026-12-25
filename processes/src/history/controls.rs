@@ -123,6 +123,77 @@ impl Page {
       _ => self.notice = "Up to 12 lanes".into(),
     }
   }
+  /// Tooltips of the buttons, at the places `history_input` reads.
+  pub(crate) fn hints(&self, l: Layout, add: &mut impl FnMut(i32, i32, i32, i32, &str)) {
+    let w = l.width;
+    let go = "Go to process\nShows the selected process on the Processes page.";
+    let more = "More\nRecording, storage, events and keyboard controls.";
+    add(w - 45, 48, 32, 32, more);
+    add(w - 85, 48, 32, 32, go);
+    let [system, watch] = views(l).map(|v| v.0);
+    let edge = w - 110 - watch;
+    let text = "Process observation\nThe recorded runs of the program you watch.";
+    add(edge, 48, watch, 32, text);
+    let text = "System history\nThe recorded readings of the whole computer.";
+    add(edge - system, 48, system, 32, text);
+    let live = if self.q.end == 0 {
+      "Live (Space)\nThe charts follow the newest readings. Click to stay at this time."
+    } else {
+      "Paused (Space)\nThe charts stay at this time. Click to follow the newest readings."
+    };
+    add(edge - system - 74, 48, 64, 32, live);
+    let pill = pill_width(l);
+    for (i, name) in NAMES.iter().take(6).enumerate() {
+      let text = format!(
+        "{name}\nClick to show it in the current lane. Drag it onto a lane to compare, or click its right end for a lane of its own."
+      );
+      add(MARGIN + i as i32 * pill, STRIP, pill - 5, 30, &text);
+    }
+    let text = "More readings\nChoose any recorded reading for the current lane.";
+    add(w - 187, STRIP, 108, 30, text);
+    let text = "Add lane\nAdds a chart below the others for another reading.";
+    add(w - 70, STRIP, 50, 30, text);
+    for (_, top, _) in self.bands(l) {
+      let text = "Overlay\nDraws a second reading over this lane.";
+      add(300, top, 240, 28, text);
+      if self.lanes.len() > 1 {
+        add(
+          w - 45,
+          top + 3,
+          28,
+          25,
+          "Remove lane\nTakes this chart away. The recording stays.",
+        );
+      }
+    }
+    let table = self.table(l);
+    let y = table - UNDER + 27;
+    let text = "Time span\nChoose how much time the charts show.";
+    add(23, y, 98, 30, text);
+    let text = "Now\nReturns to the newest readings, or stays at this time.";
+    add(w - 65, y, 40, 30, text);
+    if self.q.watch {
+      let text = if self.result.watch.on {
+        "Stop observation\nStops recording the watched program."
+      } else {
+        "Resume\nRecords the watched program again."
+      };
+      add(w - 205, table, 110, LINE, text);
+      let text = "Delete\nRemoves what was recorded about the watched program.";
+      add(w - 92, table, 72, LINE, text);
+      return;
+    }
+    let text = "Moment\nLists the processes at one point in time.";
+    add(150, table + 8, 78, 30, text);
+    let text = "Range\nLists the processes over the selected time.";
+    add(230, table + 8, 78, 30, text);
+    if self.q.to > self.q.from {
+      let text = "Zoom to selection\nShows only the selected time in the charts.";
+      add(322, table, 117, LINE, text);
+    }
+    let text = "Columns\nChoose which columns the list shows.";
+    add(w - 126, table + 8, 98, 30, text);
+  }
   unsafe fn picker(&mut self, hwnd: HWND, mode: usize) {
     let m = CreatePopupMenu();
     let names = self.names();

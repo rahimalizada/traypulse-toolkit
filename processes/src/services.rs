@@ -16,11 +16,23 @@ pub const COLUMNS: [&str; 6] = [
   "Description",
 ];
 pub const BUTTONS: [(i32, &str, &str); 5] = [
-  (206, "\u{e768}", "Start"),
-  (166, "\u{e71a}", "Stop"),
-  (126, "\u{e72c}", "Restart"),
-  (69, "\u{e81d}", "Go to process"),
-  (29, "\u{e712}", "More service actions"),
+  (206, "\u{e768}", "Start\nStarts the selected service."),
+  (166, "\u{e71a}", "Stop\nStops the selected service."),
+  (
+    126,
+    "\u{e72c}",
+    "Restart\nStops the selected service and starts it again.",
+  ),
+  (
+    69,
+    "\u{e81d}",
+    "Go to process\nShows the selected service's process on the Processes page.",
+  ),
+  (
+    29,
+    "\u{e712}",
+    "More\nMore actions for the selected service.",
+  ),
 ];
 pub const STARTS: [(u32, bool, &str); 4] = [
   (SERVICE_AUTO_START, false, "Automatic"),
