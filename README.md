@@ -106,6 +106,8 @@ for each device, also after a restart.
   percentages and rounded ranges for other units. **Auto** fits recent values.
 - Performance, efficiency and low-power efficiency cores each have their own
   chart color.
+- Right-click the CPU and choose **Show kernel time** to add it as a dashed line.
+  It is off at first, and the choice is remembered.
 - Right-click for core filters, ordering, hiding and restoring devices.
   Ctrl+C copies the current details or the visible overview. Adapter details
   can include IP addresses.

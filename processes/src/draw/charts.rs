@@ -96,7 +96,7 @@ impl Painter {
     let period = ["60 seconds", "2 minutes", "5 minutes"][p.seconds];
     self.text(period, [x, below, w, 20], SMALL, c.muted, DT_LEFT);
     self.text("0", [x, below, w, 20], SMALL, c.muted, DT_RIGHT);
-    if d.id == "cpu" {
+    if d.id == "cpu" && p.kernel {
       let y = below + 25;
       self.fill(x, y + 9, 14, 2, chart.color);
       self.text("Total", [x + 19, y, 60, 20], SMALL, c.muted, DT_LEFT);
@@ -234,7 +234,8 @@ impl Painter {
       ]
     };
     let inside = [x + 1, y + 1, w - 2, h - 2];
-    let kernel = (d.id == "cpu" && j == 0 && card.is_some() && !page.combined).then_some(2);
+    let kernel = page.kernel && d.id == "cpu" && j == 0 && card.is_some() && !page.combined;
+    let kernel = kernel.then_some(2);
     for (series, dashed) in std::iter::once((j, false)).chain(kernel.map(|k| (k, true))) {
       let stroke = Stroke {
         fill: if dashed { 0. } else { 0.24 },
