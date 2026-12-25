@@ -2,6 +2,7 @@
 use super::*;
 use std::{
   collections::{BTreeMap, HashMap, HashSet},
+  path::PathBuf,
   sync::mpsc::{channel, RecvTimeoutError, Sender},
   time::{Duration, Instant},
 };
@@ -694,7 +695,8 @@ pub struct Page {
   pub combined: bool,
   pub auto: bool,
   pub filter: usize,
-  /// Devices that open on Details instead of Overview.
+  /// Names of the devices that open on Details instead of Overview. Not ids: a GPU's
+  /// changes when Windows restarts.
   detailed: HashSet<String>,
   /// Left edge of the view tabs, or 0 while there are none.
   pub tabs: std::cell::Cell<i32>,
@@ -709,7 +711,40 @@ pub struct Page {
 pub const PERIODS: [u64; 3] = [60, 120, 300];
 pub const FILTERS: [&str; 3] = ["All cores", "P-cores", "E-cores"];
 
+fn views_path() -> Option<PathBuf> {
+  Some(
+    PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+      .join("TrayPulse Toolkit")
+      .join("performance-details.txt"),
+  )
+}
+
 impl Page {
+  /// A page that opens each device as it was last left.
+  pub fn new() -> Self {
+    let text = views_path().and_then(|f| std::fs::read_to_string(f).ok());
+    Self::with_views(&text.unwrap_or_default())
+  }
+  fn with_views(text: &str) -> Self {
+    Self {
+      detailed: text.lines().map(String::from).collect(),
+      ..Default::default()
+    }
+  }
+  /// The devices that open on Details, one on each line.
+  fn views(&self) -> String {
+    let mut names: Vec<_> = self.detailed.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names.join("\n")
+  }
+  fn save(&self) {
+    if let Some(file) = views_path() {
+      if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+      }
+      let _ = std::fs::write(file, self.views());
+    }
+  }
   pub fn refresh(&mut self, frame: Frame, l: Layout) {
     let id = self.devices.get(self.selected).map(|d| d.id.clone());
     let mut devices = frame.devices;
@@ -814,16 +849,16 @@ impl Page {
   pub fn detail(&self) -> bool {
     self
       .selected_device()
-      .is_some_and(|d| self.detailed.contains(&d.id))
+      .is_some_and(|d| self.detailed.contains(&d.name))
   }
   fn set_detail(&mut self, on: bool) {
-    let Some(id) = self.selected_device().map(|d| d.id.clone()) else {
+    let Some(name) = self.selected_device().map(|d| d.name.clone()) else {
       return;
     };
     if on {
-      self.detailed.insert(id);
+      self.detailed.insert(name);
     } else {
-      self.detailed.remove(&id);
+      self.detailed.remove(&name);
     }
   }
   pub fn columns(&self, l: Layout) -> usize {
@@ -1013,6 +1048,7 @@ impl Page {
         self.filter = cmd - 10;
         self.offset = 0;
         self.set_detail(true);
+        self.save();
       }
       20..=22 => self.seconds = cmd - 20,
       30 => self.auto = !self.auto,
@@ -1043,6 +1079,7 @@ impl Page {
       for (i, (w, _)) in TABS.iter().enumerate() {
         if (left..left + w).contains(&x) {
           self.set_detail(i == 1);
+          self.save();
           self.offset = 0;
           self.hover = None;
           self.clamp(l);
@@ -1107,6 +1144,26 @@ mod tests {
     p.clamp(l);
     p.step(l, 1);
     assert_eq!((p.entries(), p.entry()), (1, 0));
+  }
+  #[test]
+  fn a_new_page_opens_each_device_as_it_was_last_left() {
+    let l = Layout::new(900, 600, false);
+    let ids = ["cpu", "Disk 0 C: D:", "GPU 0"];
+    let mut p = Page::with_views("");
+    p.refresh(frame(Instant::now(), &ids), l);
+    p.set_detail(true);
+    p.step(l, 1);
+    p.set_detail(true);
+    let mut next = Page::with_views(&p.views());
+    next.refresh(frame(Instant::now(), &ids), l);
+    let open = [0, 1, 2].map(|i| {
+      next.select(i);
+      next.detail()
+    });
+    assert_eq!(open, [true, true, false]);
+    next.select(0);
+    next.set_detail(false);
+    assert_eq!(next.views(), "Disk 0 C: D:");
   }
   #[test]
   fn history_has_time_and_sample_limits() {

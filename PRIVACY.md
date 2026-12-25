@@ -11,7 +11,8 @@ TrayPulse Toolkit collects no personal information and no other data.
   `HKEY_CURRENT_USER\Software\TrayPulse Toolkit`. They include the names of
   programs you set a rule for and, while Keep monitor on or Turn off monitor has
   changed them, your original screen and sleep times, to put them back.
-- It saves column layouts and lists you choose, such as focused programs, in
+- It saves column layouts and lists you choose, such as focused programs and the
+  devices that open on Details, in
   `%LOCALAPPDATA%\TrayPulse Toolkit`.
 - History is off until you start it. A recording is saved in that same folder,
   or one you pick. It holds performance readings, program names, process IDs and

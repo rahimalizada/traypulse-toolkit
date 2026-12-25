@@ -99,7 +99,7 @@ Select a device on the left or use the up and down arrows. Search filters
 devices and their details, including adapter addresses. Scroll the list and
 the details separately. **All devices**, first in the list, compares them. Click
 a chart there to inspect that device. **Overview** or **Details** is remembered
-for each device until the companion exits.
+for each device, also after a restart.
 
 - Click the period button to cycle through 60 seconds, 2 minutes and 5 minutes.
   Hover over a chart to read a sample. **Fixed** uses a 100% ceiling for
