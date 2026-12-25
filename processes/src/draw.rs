@@ -271,7 +271,7 @@ impl Painter {
         2 => 0,
         _ => 60,
       };
-      let start = x + 60;
+      let start = x + 1;
       let area = [start, 20, x + w - start - 1, 97];
       let mut points = Vec::with_capacity(60);
       let n = v.history.len().min(count);
@@ -314,9 +314,15 @@ impl Painter {
         2 | 3 => format!("{}/s", units[2]),
         _ => "%".into(),
       };
+      let left = 20 + self.wide(&number, NUMBER);
+      let note = v.card_note(i);
+      if points.len() > 1 {
+        let unit = value.map_or(0, |_| self.wide(&unit, STRONG));
+        let used = (left + unit).max(16 + self.wide(&note, SMALL));
+        self.veil([x + 7, 32, (used + 2).min(w - 14), 68], 14, c.panel, c.line);
+      }
       self.text(&number, [x + 15, 30, w - 18, 46], NUMBER, c.text, DT_LEFT);
       if value.is_some() {
-        let left = 20 + self.wide(&number, NUMBER);
         self.text(
           &unit,
           [x + left, 48, w - left - 3, 22],
@@ -325,13 +331,7 @@ impl Painter {
           DT_LEFT,
         );
       }
-      self.text(
-        &v.card_note(i),
-        [x + 16, 74, w - 20, 20],
-        SMALL,
-        c.muted,
-        DT_LEFT,
-      );
+      self.text(&note, [x + 16, 74, w - 20, 20], SMALL, c.muted, DT_LEFT);
     }
   }
 
