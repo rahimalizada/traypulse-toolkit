@@ -9,10 +9,16 @@ impl Painter {
     let bottom = l.height - FOOT;
     let visible = p.visible().collect::<Vec<_>>();
     self.clip([0, START, RAIL + BAR, bottom - START]);
-    let entries = std::iter::once(None).chain(visible.iter().map(|&i| Some(i)));
+    let heads = p.heads();
+    let entries = (0..heads).map(|_| None);
+    let entries = entries.chain(visible.iter().map(|&i| Some(i)));
     for (n, entry) in entries.skip(p.first).take(Page::slots(l) + 1).enumerate() {
       self.at(START + n as i32 * DEVICE);
-      let open = entry.map_or(p.combined, |i| i == p.selected && !p.combined);
+      let fleet = p.first + n == 1;
+      let open = match entry {
+        Some(i) => i == p.selected && !p.combined,
+        None => p.combined && p.fleet == fleet,
+      };
       if open {
         self.tile([MARGIN, 0, RAIL - MARGIN, DEVICE - 5], 12, c.panel, c.line);
         self.mark(MARGIN, 34);
@@ -20,11 +26,17 @@ impl Painter {
       let w = RAIL - MARGIN - 110;
       let x = MARGIN + 13;
       let Some(i) = entry else {
-        let count = match visible.len() {
-          1 => "1 device".into(),
-          n => format!("{n} devices"),
+        let name = if fleet { "Machines" } else { "All devices" };
+        let count = if fleet {
+          let others = visible.iter().filter(|&&i| p.devices[i].machine()).count();
+          format!("This PC and {others} more")
+        } else {
+          match p.members(false).len() {
+            1 => "1 device".into(),
+            n => format!("{n} devices"),
+          }
         };
-        self.text("All devices", [x, 16, w, 20], BODY, c.text, DT_LEFT);
+        self.text(name, [x, 16, w, 20], BODY, c.text, DT_LEFT);
         self.text(&count, [x, 35, w, 18], SMALL, c.muted, DT_LEFT);
         continue;
       };
@@ -43,7 +55,9 @@ impl Painter {
     self.tile([left, 0, width, bottom - START], 14, c.panel, c.line);
     let (x, w) = (left + 20, width - 50);
     let selected = p.selected_device();
-    let name = if p.combined {
+    let name = if p.combined && p.fleet {
+      "Machines"
+    } else if p.combined {
       "All devices"
     } else if let Some(d) = selected {
       &d.name
@@ -58,8 +72,11 @@ impl Painter {
       let tabs = x + self.wide(name, TITLE).min(w * 6 / 10) + 15;
       p.tabs.set(tabs);
       let used = self.segments([tabs, 20, 31], &TABS, usize::from(p.detail()), BODY);
+      let machine = d.details.join("  ·  ");
       let text = if d.id == "cpu" {
         &v.processor
+      } else if d.machine() {
+        &machine
       } else {
         d.details.first().map_or("", String::as_str)
       };
@@ -84,15 +101,23 @@ impl Painter {
     self.footer(l, v, &status, v.cadence(), "");
   }
 
-  /// One device: a large chart, its readings and the hardware facts.
+  /// One device: a large chart or two, its readings and the hardware facts.
   unsafe fn device_page(&self, p: &Page, d: &Reading, y0: i32, [x, w]: [i32; 2]) {
     let c = self.colors;
     let chart = &d.charts[0];
-    self.at(y0);
-    let area = [x, 21, w, MAIN];
-    self.chart_title(p, (p.selected, 0), &chart.name, [x, w]);
-    self.trace(p, (p.selected, 0), area, Some(([x, 0, w, MAIN + 21], true)));
-    let below = MAIN + 24;
+    let (count, tall) = d.large();
+    for j in 0..count {
+      self.at(y0 + j as i32 * (tall + Reading::LARGE));
+      let area = [x, 21, w, tall];
+      let name = if d.machine() && j == 0 {
+        "CPU"
+      } else {
+        &d.charts[j].name
+      };
+      self.chart_title(p, (p.selected, j), name, [x, w]);
+      self.trace(p, (p.selected, j), area, Some(([x, 0, w, tall + 21], true)));
+    }
+    let below = tall + 24;
     let period = ["60 seconds", "2 minutes", "5 minutes"][p.seconds];
     self.text(period, [x, below, w, 20], SMALL, c.muted, DT_LEFT);
     self.text("0", [x, below, w, 20], SMALL, c.muted, DT_RIGHT);
@@ -105,7 +130,7 @@ impl Painter {
       }
       self.text("Kernel time", [x + 83, y, 100, 20], SMALL, c.muted, DT_LEFT);
     }
-    let top = MAIN + 82;
+    let top = d.below();
     let step = (w * 17 / 100).clamp(130, 190);
     // The first reading is the large one above.
     for (i, chart) in d.charts.iter().take(figures(d)).skip(1).enumerate() {
@@ -169,8 +194,15 @@ impl Painter {
         let d = &p.devices[i];
         let chart = &d.charts[j];
         let width = right - left;
-        let name = if p.combined { &d.name } else { &chart.name };
-        self.chart_title(p, (i, j), name, [left, width]);
+        let name = match (p.combined, d.machine()) {
+          (false, _) => chart.name.clone(),
+          (_, true) if j == 0 => format!("{} CPU", d.name),
+          (_, true) => format!("{} memory", d.name),
+          _ if p.fleet && d.id == "cpu" => "This PC CPU".into(),
+          _ if p.fleet => "This PC memory".into(),
+          _ => d.name.clone(),
+        };
+        self.chart_title(p, (i, j), &name, [left, width]);
         let area = [left, 23, width, PLOT - 36];
         self.trace(p, (i, j), area, Some(([left, 0, width, PLOT - 13], false)));
       }
@@ -188,8 +220,11 @@ impl Painter {
   /// A chart's title, and a line from it to the value at the top of the chart.
   unsafe fn chart_title(&self, p: &Page, at: (usize, usize), name: &str, [x, w]: [i32; 2]) {
     let c = self.colors;
-    let chart = &p.devices[at.0].charts[at.1];
-    let max = chart.format(Some(self.limit(p, at)));
+    let d = &p.devices[at.0];
+    let chart = &d.charts[at.1];
+    // A machine that never answered has not said how much memory it has.
+    let unknown = d.machine() && chart.unit == "bytes" && chart.max.is_none();
+    let max = chart.format((!unknown).then(|| self.limit(p, at)));
     let end = x + w - self.wide(&max, SMALL) - 8;
     let room = (end - x - 14).max(0);
     self.dot(x, 11, chart.color);
@@ -230,6 +265,10 @@ impl Painter {
     let d = &page.devices[i];
     if !page.auto && d.charts[j].unit == "%" {
       return 100.;
+    }
+    let known = d.charts[j].max.filter(|_| d.machine() || page.fleet);
+    if let Some(max) = known.filter(|_| !page.auto) {
+      return max;
     }
     let peak = page.samples(&d.id, j).map(|s| s.1.abs());
     let peak = peak.filter(|v| v.is_finite()).fold(0.01, f64::max);

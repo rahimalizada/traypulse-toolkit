@@ -108,6 +108,22 @@ for each device, also after a restart.
   chart color.
 - Right-click the CPU and choose **Show kernel time** to add it as a dashed line.
   It is off at first, and the choice is remembered.
+
+### Other machines
+
+Performance can also show Linux computers you reach over SSH, such as test
+machines, so you need no `htop` window for each.
+
+1. Give the machine a `Host` entry in `%USERPROFILE%\.ssh\config` that signs in with
+   a key. Connect to it once in a terminal to accept its host key.
+2. Choose **Settings → Machines → Add…** and pick its name.
+
+**Machines** in the Performance list then shows CPU and memory of this PC and each
+machine together. Each machine also has its own entry: Overview adds load,
+temperature, up time and swap, and Details shows every core. Nothing is installed on the
+machine. TrayPulse keeps one connection with Windows' own `ssh.exe` and reads once
+a second while its window runs, also when closed to the tray. A machine that is
+off or asleep says **Not answering** and comes back by itself.
 - Right-click for core filters, ordering, hiding and restoring devices.
   Ctrl+C copies the current details or the visible overview. Adapter details
   can include IP addresses.
@@ -279,8 +295,8 @@ between settings, and press Enter to choose. F1 shows keyboard help.
 - Import and export use a versioned `.tpsettings` file. Import validates the
   file before asking to replace portable preferences. Sign-in registration,
   privilege requests, global shortcuts, tray icon configuration, process
-  lists, history, notes and rules stay local. Resetting Settings keeps sign-in
-  registration, Components, saved column layouts, history and rules.
+  lists, machines, history, notes and rules stay local. Resetting Settings keeps sign-in
+  registration, Components, saved column layouts, machines, history and rules.
 - **Rules** set a program's priority or efficiency mode each time it starts.
   Choose **Add…** and pick the program's file, or right-click a process and
   choose **Rule for this program**. A rule covers every program with that file
@@ -288,6 +304,7 @@ between settings, and press Enter to choose. F1 shows keyboard help.
   is closed. It checks for new programs only while a rule is on. Windows can
   refuse protected programs and programs running as administrator. Pausing or
   deleting a rule leaves running programs as they are until they restart.
+- **Machines** picks the Linux computers that Performance shows.
 - **Data and history** opens the History controls.
   **Updates** opens the project releases page on demand.
 
@@ -562,8 +579,8 @@ or change `MEM_GUID` and `CPU_GUID` in
 
 ## Privacy
 
-TrayPulse Toolkit collects no data and never connects to the internet. What it
-reads stays on your PC: its settings, column layouts and, only if you start
+TrayPulse Toolkit collects no data. It connects to nothing except, over SSH, the
+machines you add yourself. What it reads stays on your PC: its settings, column layouts and, only if you start
 recording, History files with program names. This applies to every version:
 the installer, the portable exe and TrayPulse Toolkit from the Microsoft Store. The
 full policy is in [PRIVACY.md](PRIVACY.md).

@@ -15,8 +15,8 @@ impl Painter {
     let (_, side, width) = Page::bounds(l);
     let focus = item.itemState & (ODS_FOCUS | ODS_SELECTED) != 0;
     let icon = [
-      "\u{e771}", "\u{e7e8}", "\u{e765}", "\u{ea18}", "\u{e916}", "\u{e81c}", "\u{e945}",
-      "\u{e896}", "\u{e8b5}",
+      "\u{e771}", "\u{e7e8}", "\u{e765}", "\u{ea18}", "\u{e916}", "\u{e81c}", "\u{e977}",
+      "\u{e945}", "\u{e896}", "\u{e8b5}",
     ];
     let border = if focus { c.accent } else { c.line };
     if id < FIRST {
