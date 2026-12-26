@@ -5,6 +5,13 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.19.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.18.0...v0.19.0) (2026-12-26)
+
+
+### Features
+
+* **app:** open on the tab and sub-tab used last ([#56](https://github.com/rahimalizada/traypulse-toolkit/issues/56)) ([f4d99cd](https://github.com/rahimalizada/traypulse-toolkit/commit/f4d99cd1a918fc885adc5905a43f2c7cc55b1fac1e481c02c55e04bb60cf66c1))
+
 ## [0.18.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.17.0...v0.18.0) (2026-12-26)
 
 
