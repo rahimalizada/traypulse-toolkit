@@ -5,6 +5,13 @@ request writes each new version from the commit titles; versions follow
 [Semantic Versioning](https://semver.org/). Versions up to 0.7.0 were
 released as TrayPulse.
 
+## [0.18.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.17.0...v0.18.0) (2026-12-26)
+
+
+### Features
+
+* **app:** show CPU and memory of other machines over SSH ([#54](https://github.com/rahimalizada/traypulse-toolkit/issues/54)) ([17a7de1](https://github.com/rahimalizada/traypulse-toolkit/commit/17a7de1ea973dd8089417bfa35a93782e9302f8544375d96dcf74c74751b1a07))
+
 ## [0.17.0](https://github.com/rahimalizada/traypulse-toolkit/compare/v0.16.0...v0.17.0) (2026-12-25)
 
 
