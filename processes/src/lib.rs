@@ -2,6 +2,7 @@ mod about;
 mod activity;
 pub mod launch;
 mod performance;
+mod place;
 pub use draw::{bytes, metric};
 pub use tools::PACE;
 mod browser;
@@ -614,6 +615,8 @@ struct Window {
   about: Option<about::Page>,
   timeline: Option<history::Page>,
   kept: Kept,
+  /// The tab and sub-tabs as last saved.
+  place: place::Place,
   connection_target: Option<browser::Key>,
   service_target: Option<(u32, String)>,
   busy: bool,
@@ -810,6 +813,7 @@ impl Window {
       about: None,
       timeline: None,
       kept: Kept::default(),
+      place: place::Place::load(),
       connection_target: None,
       service_target: None,
       busy: false,
@@ -817,6 +821,8 @@ impl Window {
       drag: None,
       grab: None,
     };
+    let last = performance::Page::new().at(&window.place.device);
+    window.kept.page = Some(last);
     window.restore_layout();
     settings::effects(hwnd);
     if page == "Processes" {
@@ -1345,7 +1351,7 @@ impl Window {
         w!("") as isize,
       );
     }
-    self.options = options.then(|| settings::Page::new());
+    self.options = options.then(|| settings::Page::new().at(self.place.section));
     let kept = &mut self.kept;
     swap(
       performance,
@@ -1371,12 +1377,13 @@ impl Window {
       &mut kept.connection,
       connections::Page::new,
     );
-    swap(
-      timeline,
-      &mut self.timeline,
-      &mut kept.timeline,
-      Default::default,
-    );
+    swap(timeline, &mut self.timeline, &mut kept.timeline, || {
+      let mut p = history::Page::default();
+      if self.place.watch {
+        (p.q.watch, p.sort, p.desc) = (true, 19, true);
+      }
+      p
+    });
     if let Some(p) = &mut self.page {
       p.hover = None;
     }
@@ -1403,6 +1410,9 @@ impl Window {
         about::Page::default()
       }
     });
+    if components {
+      self.component_section(hwnd, self.place.component);
+    }
     if performance || components || options || about {
       let _ = self.request.try_send(Request::Pause);
     }
@@ -1685,6 +1695,7 @@ impl Window {
   }
 
   unsafe fn update(&mut self, hwnd: HWND) {
+    self.remember();
     // The table pages say themselves when their tooltips change.
     if self.connection.is_none() && self.startup.is_none() && self.services.is_none() {
       self.tooltips(hwnd);
@@ -3046,6 +3057,44 @@ mod tests {
       std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("too few readings");
+  }
+  #[test]
+  fn tabs_open_where_they_were_left_after_a_restart() {
+    unsafe {
+      let (hwnd, mut w) = hidden("Components");
+      w.component_section(hwnd, 3);
+      w.switch_page(hwnd, "Settings");
+      w.options.as_mut().unwrap().first = 25;
+      w.preferences_layout(hwnd);
+      let section = w.options.as_ref().unwrap().section();
+      assert!(section > Some(1));
+      w.switch_page(hwnd, "History");
+      w.timeline.as_mut().unwrap().q.watch = true;
+      w.update(hwnd);
+      w.switch_page(hwnd, "Performance");
+      record(hwnd, &mut w, 2);
+      let l = w.layout;
+      w.page.as_mut().unwrap().step(l, -1);
+      w.update(hwnd);
+      let place = w.place.clone();
+      assert_eq!((place.tab, place.device.as_str()), (1, "*All devices"));
+      assert_eq!((place.component, Some(place.section)), (3, section));
+      drop(w);
+      super::DestroyWindow(hwnd);
+
+      let (hwnd, mut w) = hidden("Processes");
+      w.place = place.clone();
+      w.kept.page = Some(super::performance::Page::new().at(&place.device));
+      for page in ["Components", "Settings", "History", "Performance"] {
+        w.switch_page(hwnd, page);
+      }
+      assert!(w.kept.timeline.as_ref().unwrap().q.watch);
+      record(hwnd, &mut w, 1);
+      assert!(w.page.as_ref().unwrap().combined);
+      assert_eq!(w.place, place);
+      drop(w);
+      super::DestroyWindow(hwnd);
+    }
   }
   #[test]
   fn performance_records_behind_other_tabs_until_paused() {

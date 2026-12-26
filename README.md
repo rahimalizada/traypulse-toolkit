@@ -284,7 +284,9 @@ between settings, and press Enter to choose. F1 shows keyboard help.
   size and installed fonts. The automatic date format follows the Windows region
   settings. TrayPulse is in English only. Windows controls high contrast,
   graphics adapter selection and backdrop availability.
-- Choose the startup page, tray return behavior and refresh rates. The global
+- The window opens on the tab, section and device you used last. To always open the
+  same page, choose it under **Startup page**.
+- Choose the tray return behavior and refresh rates. The global
   shortcut and optional close-to-tray mode use the matching tray executable.
   The default closes the companion and releases its resources. A hidden
   companion keeps its state and pauses normal sampling. Elevated windows exit

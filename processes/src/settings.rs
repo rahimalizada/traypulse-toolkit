@@ -286,8 +286,14 @@ pub unsafe fn first_run() -> bool {
       4,
     ) == 0
 }
+/// The choice after the pages: Processes.
+const LAST_START: usize = 8;
 pub fn start_page() -> &'static str {
-  PAGES[pref(START)]
+  match pref(START) {
+    0 => PAGES[place::Place::load().tab],
+    LAST_START => PAGES[0],
+    n => PAGES[n],
+  }
 }
 pub fn pace(connection: bool) -> u32 {
   tools::PACE[pref(if connection { CONNECTION } else { INTERVAL })]
@@ -411,6 +417,7 @@ pub fn hint(k: usize) -> &'static str {
     UNITS => "Sizes and speeds · Mbps shows network speed in bits",
     SIDE => "Side shows a compact vertical page rail",
     BACKDROP => "Windows 11 frame effect · solid fallback on older builds",
+    START => "Last used also opens the section or device you left",
     REOPEN => "Choose the page when returning to the open window",
     HIDE => "Keep the window in memory until the tray exits",
     ELEVATE => "Ask via Windows only after a process access denial",
@@ -465,7 +472,12 @@ pub fn options(k: usize) -> Vec<&'static str> {
     ],
     CLOCK => vec!["Automatic", "24 h", "12 h"],
     BACKDROP => vec!["Off", "Mica", "Acrylic"],
-    START => PAGES[..8].to_vec(),
+    START => {
+      let mut names = vec!["Last used"];
+      names.extend(&PAGES[1..LAST_START]);
+      names.push(PAGES[0]);
+      names
+    }
     REOPEN => vec!["Current page", title(START)],
     MOTION => vec!["Windows", "Standard", "Reduced"],
     CHARTS => vec!["60 samples", "30 samples", "Off"],
@@ -521,6 +533,16 @@ impl Page {
     };
     p.read_rules();
     p
+  }
+  /// The section at the top, unless a search has shortened the list.
+  pub fn section(&self) -> Option<usize> {
+    let key = self.keys.get(self.first).filter(|_| self.query.is_empty());
+    key.map(|k| k.0)
+  }
+  /// Opens at a section.
+  pub fn at(mut self, section: usize) -> Self {
+    self.first = self.keys.iter().position(|k| k.0 == section).unwrap_or(0);
+    self
   }
   fn read_rules(&mut self) {
     let (query, first) = (self.query.clone(), self.first);
@@ -797,6 +819,7 @@ impl Window {
       InvalidateRect(hnd, null(), 0);
     }
     InvalidateRect(hwnd, null(), 0);
+    self.remember();
   }
   pub(super) unsafe fn preference_scroll(&mut self, hwnd: HWND, code: i32, delta: isize) {
     let Some(p) = &mut self.options else { return };
