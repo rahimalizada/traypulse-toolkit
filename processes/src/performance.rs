@@ -808,10 +808,14 @@ pub struct Page {
   pub search: String,
   hidden: HashSet<String>,
   order: Vec<String>,
+  /// The entry to open once its device is there, and for how many readings to wait.
+  wanted: Option<(String, usize)>,
 }
 pub const PERIODS: [u64; 3] = [60, 120, 300];
 pub const FILTERS: [&str; 3] = ["All cores", "P-cores", "E-cores"];
 
+/// The names of the first entries in a saved place. No device has them.
+const HEADS: [&str; 2] = ["*All devices", "*Machines"];
 /// The line for the kernel time option in the saved view. No device has this name.
 const KERNEL: &str = "*Kernel time";
 
@@ -828,6 +832,38 @@ impl Page {
   pub fn new() -> Self {
     let text = views_path().and_then(|f| std::fs::read_to_string(f).ok());
     Self::with_views(&text.unwrap_or_default())
+  }
+  /// Opens at an entry that `place` named.
+  pub fn at(mut self, name: &str) -> Self {
+    self.wanted = (!name.is_empty()).then(|| (name.into(), 10));
+    self
+  }
+  /// The open entry, by a name that lasts: a GPU's id changes when Windows restarts.
+  /// None while there is nothing to come back to.
+  pub fn place(&self) -> Option<&str> {
+    if self.wanted.is_some() || !self.search.is_empty() {
+      return None;
+    }
+    if self.combined {
+      return Some(HEADS[usize::from(self.fleet)]);
+    }
+    self.selected_device().map(|d| d.name.as_str())
+  }
+  /// Opens the wanted entry if it is there.
+  fn arrive(&mut self, l: Layout) {
+    let Some((name, tries)) = self.wanted.take() else {
+      return;
+    };
+    let head = HEADS.iter().position(|&h| h == name);
+    if let Some(entry) = head.filter(|&n| n < self.heads()) {
+      self.open(entry);
+    } else if let Some(i) = self.devices.iter().position(|d| d.name == name) {
+      self.select(i);
+    } else {
+      self.wanted = (tries > 1).then(|| (name, tries - 1));
+      return;
+    }
+    self.reveal(l);
   }
   fn with_views(text: &str) -> Self {
     let mut detailed: HashSet<_> = text.lines().map(String::from).collect();
@@ -910,6 +946,7 @@ impl Page {
       .position(|d| Some(&d.id) == id.as_ref())
       .or_else(|| self.devices.iter().position(|d| !d.machine()))
       .unwrap_or(0);
+    self.arrive(l);
     self.clamp(l);
   }
   pub fn visible(&self) -> impl Iterator<Item = usize> + '_ {
@@ -1104,6 +1141,7 @@ impl Page {
     self.offset = 0;
     self.combined = false;
     self.fleet = false;
+    self.wanted = None;
     self.hover = None;
   }
   pub fn step(&mut self, l: Layout, delta: isize) {
@@ -1366,6 +1404,35 @@ mod tests {
     let last = Page::with_views(&next.views());
     assert!(last.kernel);
     assert_eq!(last.detailed, next.detailed);
+  }
+  #[test]
+  fn the_entry_left_open_opens_again() {
+    let l = Layout::new(900, 600, false);
+    let now = Instant::now();
+    let ids = ["machine:a", "cpu", "disk"];
+    let mut p = Page::default();
+    assert_eq!(p.place(), None);
+    p.refresh(frame(now, &ids), l);
+    for entry in 0..p.entries() {
+      p.open(entry);
+      let name = p.place().unwrap().to_string();
+      let mut next = Page::default().at(&name);
+      // Its device may take a few readings to appear.
+      next.refresh(frame(now, &["cpu"]), l);
+      if entry != 0 && name != "cpu" {
+        assert_eq!(next.place(), None);
+      }
+      next.refresh(frame(now, &ids), l);
+      assert_eq!((next.entry(), next.place()), (entry, Some(name.as_str())));
+    }
+    // One that is gone is not waited for, and the user's choice comes first.
+    let mut p = Page::default().at("gone");
+    p.refresh(frame(now, &ids), l);
+    p.select(2);
+    assert_eq!(p.place(), Some("disk"));
+    let mut p = Page::default().at("gone");
+    (0..10).for_each(|_| p.refresh(frame(now, &ids), l));
+    assert_eq!(p.place(), Some("cpu"));
   }
   #[test]
   fn history_has_time_and_sample_limits() {

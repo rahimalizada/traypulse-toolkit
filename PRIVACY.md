@@ -11,8 +11,8 @@ TrayPulse Toolkit collects no personal information and no other data.
   `HKEY_CURRENT_USER\Software\TrayPulse Toolkit`. They include the names of
   programs you set a rule for and, while Keep monitor on or Turn off monitor has
   changed them, your original screen and sleep times, to put them back.
-- It saves column layouts and lists you choose, such as focused programs and the
-  devices that open on Details, in
+- It saves column layouts and lists you choose, such as focused programs, the
+  devices that open on Details and the tab you used last, in
   `%LOCALAPPDATA%\TrayPulse Toolkit`.
 - Machines in Settings is empty until you add one. TrayPulse then connects to that
   machine with Windows' own SSH client and your SSH config, while its window runs,
