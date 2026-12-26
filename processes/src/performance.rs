@@ -8,6 +8,7 @@ use std::{
 };
 use windows_sys::Win32::System::{Performance::*, ProcessStatus::*, SystemInformation::*};
 mod hardware;
+pub mod machines;
 
 pub const RAIL: i32 = 251;
 pub const DEVICE: i32 = 74;
@@ -16,6 +17,8 @@ pub const PLOT: i32 = 118;
 /// Height of the large chart, and of one reading under it.
 pub const MAIN: i32 = 200;
 pub const FIGURE: i32 = 58;
+/// How the ids of other computers begin.
+const MACHINE: &str = "machine:";
 pub const TABS: [(i32, &str); 2] = [(78, "Overview"), (66, "Details")];
 /// A chart on screen, for hit tests.
 pub struct Plot {
@@ -82,12 +85,16 @@ pub struct Reading {
   pub details: Vec<String>,
   /// Shown instead of the details.
   pub groups: Vec<Group>,
+  /// When it was read, if not with the frame.
+  at: Option<Instant>,
 }
 pub struct Chart {
   pub name: String,
   pub value: Option<f64>,
   pub unit: &'static str,
   pub color: u32,
+  /// The most it can be, where that is known.
+  pub max: Option<f64>,
 }
 impl Chart {
   pub fn format(&self, v: Option<f64>) -> String {
@@ -111,7 +118,31 @@ impl Reading {
       charts: vec![],
       details: vec![],
       groups: vec![],
+      at: None,
     }
+  }
+  /// Another computer, not a device of this PC.
+  pub fn machine(&self) -> bool {
+    self.id.starts_with(MACHINE)
+  }
+  /// How many charts come before those of the cores. None without cores.
+  fn cores(&self) -> Option<usize> {
+    (self.id == "cpu" || self.machine()).then_some(3)
+  }
+  /// The large charts on Overview, and the height of each.
+  pub fn large(&self) -> (usize, i32) {
+    if self.machine() {
+      (2, 130)
+    } else {
+      (1, MAIN)
+    }
+  }
+  /// From the top of one large chart to the next.
+  pub const LARGE: i32 = 32;
+  /// Where the readings and facts under the large charts begin.
+  pub fn below(&self) -> i32 {
+    let (count, height) = self.large();
+    count as i32 * (height + Self::LARGE) - Self::LARGE + 82
   }
   fn add(&mut self, name: &str, value: Option<f64>, unit: &'static str) {
     self.charts.push(Chart {
@@ -119,13 +150,16 @@ impl Reading {
       value: value.filter(|v| v.is_finite()),
       unit,
       color: self.color,
+      max: None,
     });
   }
   pub fn summary(&self) -> String {
+    let count = if self.machine() { 3 } else { 2 };
     self
       .charts
       .iter()
-      .take(2)
+      .take(count)
+      .filter(|c| !self.machine() || c.value.is_some())
       .map(|c| c.format(c.value))
       .collect::<Vec<_>>()
       .join("   ")
@@ -307,6 +341,7 @@ impl Sampler {
         let size = |n: usize| Some(n as f64 * p.PageSize as f64);
         let used = p.PhysicalTotal.saturating_sub(p.PhysicalAvailable);
         d.add("In use", size(used), "bytes");
+        d.charts[0].max = size(p.PhysicalTotal);
         d.add(
           "Utilization",
           Some(100. * used as f64 / p.PhysicalTotal as f64),
@@ -667,6 +702,7 @@ impl Sampler {
 enum Command {
   Run(Option<u32>),
   Once,
+  Machines,
 }
 /// Reads the devices on its own thread, so the charts go on while another tab is open.
 pub struct Recorder {
@@ -682,6 +718,8 @@ impl Recorder {
     let target = hwnd as usize;
     std::thread::spawn(move || {
       let mut sampler = None;
+      let mut others = vec![];
+      machines::follow(&mut others, machines::saved());
       let mut pace = None;
       let mut next = Instant::now();
       loop {
@@ -696,13 +734,20 @@ impl Recorder {
             next = Instant::now();
             continue;
           }
+          Ok(Command::Machines) => {
+            machines::follow(&mut others, machines::saved());
+            continue;
+          }
           Err(RecvTimeoutError::Disconnected) => return,
           Ok(Command::Once) | Err(RecvTimeoutError::Timeout) => {}
         }
         next = Instant::now() + pace.unwrap_or_default();
         // Preferences are per thread, and some texts are made here.
         settings::initialize();
-        let frame = sampler.get_or_insert_with(Sampler::new).read();
+        let mut frame = sampler.get_or_insert_with(Sampler::new).read();
+        let at = frame.at;
+        let others = others.iter_mut().map(|m| m.read(at));
+        frame.devices.splice(0..0, others);
         if results.send(frame).is_err() {
           return;
         }
@@ -727,6 +772,10 @@ impl Recorder {
   pub fn once(&self) {
     let _ = self.commands.send(Command::Once);
   }
+  /// Follows the saved list of machines after a change.
+  pub fn machines(&self) {
+    let _ = self.commands.send(Command::Machines);
+  }
   pub fn next(&self) -> Option<Frame> {
     self.frames.try_recv().ok()
   }
@@ -741,6 +790,8 @@ pub struct Page {
   pub seconds: usize,
   /// The All devices entry is open, not a single device.
   pub combined: bool,
+  /// With `combined`: the Machines entry instead, this PC beside the others.
+  pub fleet: bool,
   pub auto: bool,
   /// Draws the processor's kernel time as a second, dashed curve.
   pub kernel: bool,
@@ -830,8 +881,13 @@ impl Page {
       {
         trace.pop_front();
       }
+      // A machine may have sent nothing new yet.
+      let at = d.at.unwrap_or(frame.at);
+      if d.at.is_some() && trace.back().is_some_and(|(last, _)| *last >= at) {
+        continue;
+      }
       trace.push_back((
-        frame.at,
+        at,
         d.charts
           .iter()
           .map(|c| c.value.unwrap_or(f64::NAN) as f32)
@@ -852,6 +908,7 @@ impl Page {
       .devices
       .iter()
       .position(|d| Some(&d.id) == id.as_ref())
+      .or_else(|| self.devices.iter().position(|d| !d.machine()))
       .unwrap_or(0);
     self.clamp(l);
   }
@@ -874,25 +931,53 @@ impl Page {
   pub fn slots(l: Layout) -> usize {
     ((l.height - START - FOOT) / DEVICE).max(1) as usize
   }
-  /// The entries on the left: All devices, then each device.
+  /// The entries before the devices: All devices, and Machines when there are any.
+  pub fn heads(&self) -> usize {
+    1 + usize::from(self.visible().any(|i| self.devices[i].machine()))
+  }
+  /// The entries on the left: the heads, then each device.
   pub fn entries(&self) -> usize {
-    self.visible().count() + 1
+    self.visible().count() + self.heads()
+  }
+  /// The devices whose charts a head shows.
+  pub fn members(&self, fleet: bool) -> Vec<usize> {
+    let mut list = self.visible().collect::<Vec<_>>();
+    let local = |i: usize| matches!(self.devices[i].id.as_str(), "cpu" | "memory");
+    list.retain(|&i| {
+      if fleet {
+        self.devices[i].machine() || local(i)
+      } else {
+        !self.devices[i].machine()
+      }
+    });
+    if fleet {
+      // This PC first, its processor before its memory.
+      list.sort_by_key(|&i| match self.devices[i].id.as_str() {
+        "cpu" => 0,
+        "memory" => 1,
+        _ => 2,
+      });
+    }
+    list
   }
   /// The entry that is open.
   fn entry(&self) -> usize {
     if self.combined {
-      return 0;
+      return usize::from(self.fleet);
     }
     let mut ids = self.visible();
-    ids.position(|i| i == self.selected).map_or(0, |n| n + 1)
+    let place = ids.position(|i| i == self.selected);
+    place.map_or(0, |n| n + self.heads())
   }
   fn open(&mut self, entry: usize) {
-    if entry == 0 {
+    let heads = self.heads();
+    if entry < heads {
       self.select(self.selected);
       self.combined = true;
+      self.fleet = entry == 1;
       return;
     }
-    let index = self.visible().nth(entry - 1);
+    let index = self.visible().nth(entry - heads);
     if let Some(index) = index {
       self.select(index);
     }
@@ -920,7 +1005,7 @@ impl Page {
   pub fn columns(&self, l: Layout) -> usize {
     if self.combined {
       2
-    } else if self.selected_device().is_some_and(|d| d.id == "cpu") {
+    } else if self.selected_device().is_some_and(|d| d.cores().is_some()) {
       ((l.width - RAIL - 26) / 172).clamp(3, 8) as usize
     } else {
       2
@@ -931,13 +1016,15 @@ impl Page {
   }
   pub fn charts(&self) -> Vec<(usize, usize)> {
     if self.combined {
-      return self.visible().map(|i| (i, 0)).collect();
+      let charts = |i: usize| (0..1 + usize::from(self.devices[i].machine())).map(move |j| (i, j));
+      let members = self.members(self.fleet);
+      return members.into_iter().flat_map(charts).collect();
     }
     let Some(d) = self.selected_device() else {
       return vec![];
     };
     let cpu = d.id == "cpu";
-    (if cpu { 3 } else { 1 }..d.charts.len())
+    (d.cores().unwrap_or(1)..d.charts.len())
       .filter(|&j| {
         !cpu
           || self.filter == 0
@@ -967,7 +1054,7 @@ impl Page {
     let height = if self.detail() {
       grid + facts
     } else {
-      MAIN + 82 + facts.max((figures(d) - 1).div_ceil(3) as i32 * FIGURE)
+      d.below() + facts.max((figures(d) - 1).div_ceil(3) as i32 * FIGURE)
     };
     (height + 12) as usize
   }
@@ -998,6 +1085,7 @@ impl Page {
     Some((i, n))
   }
   pub fn clamp(&mut self, l: Layout) {
+    self.fleet &= self.heads() > 1;
     let ids = self.visible().collect::<Vec<_>>();
     if !ids.contains(&self.selected) {
       self.selected = ids.first().copied().unwrap_or(usize::MAX);
@@ -1015,6 +1103,7 @@ impl Page {
     self.selected = index;
     self.offset = 0;
     self.combined = false;
+    self.fleet = false;
     self.hover = None;
   }
   pub fn step(&mut self, l: Layout, delta: isize) {
@@ -1024,10 +1113,12 @@ impl Page {
   }
   pub fn export(&self) -> String {
     let mut lines = vec![];
-    for i in self
-      .visible()
-      .filter(|&i| self.combined || i == self.selected)
-    {
+    let list = if self.combined {
+      self.members(self.fleet)
+    } else {
+      self.visible().filter(|&i| i == self.selected).collect()
+    };
+    for i in list {
       let d = &self.devices[i];
       lines.push(d.name.clone());
       lines.extend(
@@ -1216,6 +1307,40 @@ mod tests {
     p.clamp(l);
     p.step(l, 1);
     assert_eq!((p.entries(), p.entry()), (1, 0));
+  }
+  #[test]
+  fn machines_come_first_and_have_a_page_with_this_pc() {
+    let mut p = Page::default();
+    let l = Layout::new(900, 600, false);
+    let now = Instant::now();
+    let ids = ["machine:a", "machine:b", "cpu", "memory", "disk"];
+    let two = |at| {
+      let mut f = frame(at, &ids);
+      f.devices[..2]
+        .iter_mut()
+        .for_each(|d| d.add("Memory", Some(1.), "bytes"));
+      f
+    };
+    p.refresh(two(now), l);
+    // The page still opens on this PC's processor.
+    assert_eq!((p.selected, p.entry(), p.entries()), (2, 4, 7));
+    p.open(1);
+    assert!(p.combined && p.fleet);
+    let shown = [(2, 0), (3, 0), (0, 0), (0, 1), (1, 0), (1, 1)];
+    assert_eq!(p.charts(), shown);
+    p.step(l, -1);
+    assert_eq!((p.entry(), p.members(false)), (0, vec![2, 3, 4]));
+    p.step(l, 2);
+    assert_eq!((p.selected, p.combined, p.fleet), (0, false, false));
+    // Nothing new from a machine adds nothing to its curve.
+    let mut f = two(now + Duration::from_secs(1));
+    f.devices[0].at = Some(now);
+    p.refresh(f, l);
+    assert_eq!((p.traces["machine:a"].len(), p.traces["cpu"].len()), (1, 2));
+    // The last machine is removed while the page is open.
+    p.open(1);
+    p.refresh(frame(now, &["cpu", "disk"]), l);
+    assert_eq!((p.entry(), p.entries(), p.fleet), (0, 3, false));
   }
   #[test]
   fn a_new_page_opens_as_it_was_last_left() {

@@ -4,7 +4,8 @@ use super::*;
 
 const REPO: &str = "https://github.com/rahimalizada/traypulse-toolkit";
 pub const PRIVACY: &str =
-  "TrayPulse collects no personal information and never connects to the internet. \
+  "TrayPulse collects no personal information and never connects to the internet, \
+except over SSH to the machines you add in Settings. \
 Settings, and History recordings you turn on, stay on this PC.\n\n\
 The links on this page open in your web browser.";
 pub const ROW_TOP: i32 = STRIP + 62;

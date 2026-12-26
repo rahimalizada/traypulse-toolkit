@@ -14,6 +14,10 @@ TrayPulse Toolkit collects no personal information and no other data.
 - It saves column layouts and lists you choose, such as focused programs and the
   devices that open on Details, in
   `%LOCALAPPDATA%\TrayPulse Toolkit`.
+- Machines in Settings is empty until you add one. TrayPulse then connects to that
+  machine with Windows' own SSH client and your SSH config, while its window runs,
+  and reads the processor's and system's name, load, memory, temperature and up
+  time. Only the names you added are saved, in the same folder.
 - History is off until you start it. A recording is saved in that same folder,
   or one you pick. It holds performance readings, program names, process IDs and
   start times. If you watch a program, it also holds that program's path.
@@ -24,8 +28,8 @@ TrayPulse Toolkit collects no personal information and no other data.
   `TrayPulse Toolkit` folder too. A silent uninstall, the portable exe and the
   Store version do not ask: delete that folder yourself. Any History folder you
   picked elsewhere is always kept until you delete it.
-- It never connects to the internet and sends nothing to anyone, the developer
-  included. Links, such as Releases, open in your browser when you click them.
+- Apart from the machines you add, it connects to nothing, and it sends your data
+  to no one, the developer included. Links, such as Releases, open in your browser when you click them.
 - It has no account, no ads, no analytics and no crash reporting.
 
 This applies to every version: the Microsoft Store app, the installer and the
@@ -34,4 +38,4 @@ portable exe.
 Questions: open an issue at
 <https://github.com/rahimalizada/traypulse-toolkit/issues>.
 
-Last updated: 2026-12-22.
+Last updated: 2026-12-26.

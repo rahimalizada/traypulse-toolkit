@@ -1,4 +1,5 @@
 use super::*;
+use performance::machines;
 use preferences::*;
 use std::cell::Cell;
 use windows_sys::Win32::{
@@ -29,6 +30,9 @@ const UPDATE: usize = 35;
 const GPU: usize = 36;
 const TRAY: usize = 37;
 const RESET_STYLE: usize = 38;
+const MACHINES: usize = 39;
+/// The first shown machine; the others follow.
+const MACHINE: usize = 500;
 /// The first saved rule; the others follow.
 const RULE: usize = 1000;
 const KEYS: &[&[usize]] = &[
@@ -56,17 +60,19 @@ const KEYS: &[&[usize]] = &[
   &[ELEVATE],
   &[MOTION, CHARTS, GPU],
   &[INTERVAL, CONNECTION, DATA],
+  &[MACHINES],
   &[RULES],
   &[UPDATE],
   &[IMPORT, EXPORT, RESET],
 ];
-pub const SECTION_NAMES: [&str; 9] = [
+pub const SECTION_NAMES: [&str; 10] = [
   "Appearance",
   "Startup and tray",
   "Keyboard shortcuts",
   "Permissions",
   "Animations",
   "Data and history",
+  "Machines",
   "Rules",
   "Updates",
   "Import and export",
@@ -386,6 +392,7 @@ pub fn title(k: usize) -> &'static str {
   match k {
     DATA => "History",
     RULES => "Rules",
+    MACHINES => "Machines in Performance",
     UPDATE => "Updates",
     GPU => "Graphics · Win32 GDI",
     TRAY => "Components",
@@ -413,6 +420,7 @@ pub fn hint(k: usize) -> &'static str {
     GPU => "Native rendering · Windows manages adapter selection",
     DATA => "Manage recording, retention and storage in History",
     RULES => "Set a program’s priority or efficiency mode each time it starts",
+    MACHINES => "CPU and memory of other Linux computers, over SSH",
     UPDATE => "Open the installed package’s release page",
     IMPORT | EXPORT => "Excludes sign-in, permissions, shortcuts and personal data",
     RESET => "Restore defaults and reopen the window · keeps history",
@@ -495,6 +503,8 @@ pub struct Page {
   pub status: &'static str,
   /// Saved rules, each with its description.
   rules: Vec<(rules::Rule, String)>,
+  /// The machines shown in Performance.
+  machines: Vec<String>,
 }
 impl Page {
   pub unsafe fn new() -> Self {
@@ -507,6 +517,7 @@ impl Page {
       startup: auto(),
       status: "",
       rules: vec![],
+      machines: machines::saved(),
     };
     p.read_rules();
     p
@@ -525,12 +536,18 @@ impl Page {
     self.first = first;
   }
   pub fn title(&self, k: usize) -> &str {
+    if let Some(name) = self.machines.get(k.wrapping_sub(MACHINE)) {
+      return name;
+    }
     self
       .rules
       .get(k.wrapping_sub(RULE))
       .map_or_else(|| title(k), |r| &r.0.name)
   }
   pub fn hint(&self, k: usize) -> &str {
+    if (MACHINE..RULE).contains(&k) {
+      return "Read once a second while this window runs";
+    }
     self
       .rules
       .get(k.wrapping_sub(RULE))
@@ -543,12 +560,12 @@ impl Page {
     self.query = q.to_lowercase();
     self.keys.clear();
     for (i, group) in KEYS.iter().enumerate() {
-      let saved = if group[0] == RULES {
-        self.rules.len()
-      } else {
-        0
+      let saved = match group[0] {
+        RULES => RULE..RULE + self.rules.len(),
+        MACHINES => MACHINE..MACHINE + self.machines.len(),
+        _ => 0..0,
       };
-      for k in group.iter().copied().chain(RULE..RULE + saved) {
+      for k in group.iter().copied().chain(saved) {
         if self.query.is_empty()
           || [SECTION_NAMES[i], self.title(k), self.hint(k)]
             .iter()
@@ -569,7 +586,8 @@ impl Page {
       HELP | IMPORT | EXPORT | RESET | RESET_STYLE => title(k).into(),
       GPU => "GDI".into(),
       DATA | TRAY => "Open".into(),
-      RULES => "Add…".into(),
+      RULES | MACHINES => "Add…".into(),
+      MACHINE..RULE => "Remove".into(),
       RULE.. => if self.rules[k - RULE].0.off {
         "Off"
       } else {
@@ -579,6 +597,46 @@ impl Page {
       UPDATE => "Releases".into(),
       _ => options(k)[pref(k)].into(),
     }
+  }
+  /// Adds or removes a machine. True when the list has changed.
+  unsafe fn change_machine(&mut self, hwnd: HWND, k: usize, at: POINT) -> bool {
+    let mut list = self.machines.clone();
+    if k != MACHINES {
+      if k - MACHINE < list.len() {
+        list.remove(k - MACHINE);
+      }
+    } else {
+      let mut names = machines::known();
+      names.retain(|n| !list.contains(n));
+      if names.is_empty() {
+        alert(
+          hwnd,
+          "There is no other machine in your SSH config, .ssh\\config in your user folder. \
+Add a Host entry there that connects without a password, and connect to it once in a terminal.",
+        );
+        return false;
+      }
+      let menu = CreatePopupMenu();
+      for (i, name) in names.iter().enumerate() {
+        AppendMenuW(menu, MF_STRING, i + 1, info::wide(name).as_ptr());
+      }
+      let flags = TPM_RETURNCMD | TPM_RIGHTALIGN;
+      let n = TrackPopupMenu(menu, flags, at.x, at.y, 0, hwnd, null());
+      DestroyMenu(menu);
+      if n < 1 {
+        return false;
+      }
+      list.push(names.swap_remove(n as usize - 1));
+    }
+    if !machines::save(&list) {
+      alert(hwnd, "Could not save the list of machines.");
+      return false;
+    }
+    self.machines = list;
+    let (query, first) = (self.query.clone(), self.first);
+    self.filter(query);
+    self.first = first;
+    true
   }
   pub fn slots(l: Layout) -> usize {
     ((l.height - FOOT - CARDS) / CARD).max(1) as usize
@@ -866,6 +924,17 @@ impl Window {
           p.capture = true;
           p.status = "Press a shortcut · Esc cancels · Delete clears";
           SetFocus(button);
+        }
+        MACHINES | MACHINE..RULE => {
+          let corner = POINT {
+            x: r.right - 12,
+            y: r.bottom - 6,
+          };
+          if p.change_machine(hwnd, k, corner) {
+            self.recorder.machines();
+          }
+          self.preferences_layout(hwnd);
+          return;
         }
         RULES | RULE.. => {
           let rule = match p.rules.get(k.wrapping_sub(RULE)) {
